@@ -8,13 +8,13 @@
 
 - 语音条**替换**文字：命中的那条只发语音、不发文字；合成失败或超时回退文字，消息不会丢。
 - 四种触发方式：随机抽签、随机 + 模型主动请求（默认）、语音优先、全量。
-- 群聊 / 私聊各自独立的 `all / whitelist / blacklist` 放行策略。
+- 群聊 / 私聊各自独立的「全部 / 白名单 / 黑名单」放行策略（旧写法 `all / whitelist / blacklist` 仍兼容）。
 - 管理员可私聊发 `/voice`（或 `/vc`）手动试听、查看状态、往指定群/QQ 发语音。
 - 触发词：群里 @ 机器人（或私聊）说「用语音」这类词，这条回复就改用语音，不改消息内容。
 - 可选「语音 + 文字并存」：回复拆成文字 + 语音两条消息（默认关，只发语音）。
 - 内建定时语音：到点主动往指定群 / QQ 发一条语音（默认关）。
 - 对外 API `voice_say`：其他插件或脚本可以直接要一段语音，也可指定会话发送。
-- 对外 API 默认自带随机口令：`api.token` 留空就自动生成并持久化，私聊 `/voice status` 可查；也可用 `api.auth_mode = "off"` 关掉校验。
+- 对外 API 默认自带随机口令：`api.token` 留空就自动生成并持久化，私聊 `/voice status` 可查；也可把 `api.auth_mode` 设为「关闭」来关掉校验。
 - 配置页全中文：12 个小节、77 个字段（含定时条目、触发词等列表项的子字段）都写了中文标签与说明。
 - 本地曲库点歌：管理员把 mp3/wav/flac 入库存成「歌名」，群里或私聊 `/voice sing 歌名` 直接发语音条。
 - 合成前清洗文本（表情、引号、波浪号、省略号、重复标点），并用风格指令压住音色漂移；英文默认只删 `ww` / `emmm` 这类复读口癖，`LLM`、`token`、`cos` 等真词原样朗读。
@@ -22,7 +22,7 @@
 | 与上游的差异 | 原因 |
 |---|---|
 | 内置理塘王 + MiMo 默认女角色参考，`voice.preset` 写中文名切换 | 开箱就能出声；理塘王实测克隆距离中位 3.39 dB，比女声更稳 |
-| 默认 `random_llm` + `probability = 0.15` + 短句门槛 60 字 | 全量太吵；15% 下约每 7–10 条回复出一条，且模型可被点名开口，装好就能试听 |
+| 默认「随机+模型」+ `probability = 0.15` + 短句门槛 60 字 | 全量太吵；15% 下约每 7–10 条回复出一条，且模型可被点名开口，装好就能试听 |
 | `temperature` 0.15、`style_instruction`、朗读前清洗文本 | 表情 / 引号 / 波浪号 / 省略号会让音高漂移 2–4 个半音并带来首尾爆音；清洗后 f0 抖动 σ 从 34.6 Hz 降到 5.5–13.6 Hz |
 | 单次超时 25 秒、一条语音只发一次请求；超时/失败回退文字 | 账号级 TTS 并发名额只有 1，重复请求必被 429 拒（见「429 与超时」） |
 | 并发 1 路，满了直接发文字（`skip_when_busy`） | 3 路并发把单路延迟推到 50–96 秒 |
@@ -106,15 +106,15 @@ reference_path = "我的音色.wav"
 
 | `trigger.mode` | 行为 |
 |---|---|
-| `random_llm`（默认） | 随机抽签照常，同时给 planner 暴露 `mimo_voice_say`，模型可以主动要求"这条用语音回" |
-| `random` | 每条回复按 `probability` 抽签；抽中且不超过 `short_reply_max_chars` 才转语音（不暴露工具，最省 token） |
-| `llm_trigger` | 默认语音优先，模型可调 `mimo_voice_text_reply` 把这一轮改回文字（代码、表格、链接等） |
-| `voice_only` | 全部转语音（仍受 `max_text_length` 与放行策略约束） |
+| 随机+模型（默认，旧写法 `random_llm`） | 随机抽签照常，同时给 planner 暴露 `mimo_voice_say`，模型可以主动要求"这条用语音回" |
+| 纯随机（旧写法 `random`） | 每条回复按 `probability` 抽签；抽中且不超过 `short_reply_max_chars` 才转语音（不暴露工具，最省 token） |
+| 语音优先（旧写法 `llm_trigger`） | 默认语音优先，模型可调 `mimo_voice_text_reply` 把这一轮改回文字（代码、表格、链接等） |
+| 全量语音（旧写法 `voice_only`） | 全部转语音（仍受 `max_text_length` 与放行策略约束） |
 
-- 默认 `random_llm`：刚装好时不用等抽签，直接让麦麦"说一句"就能试听；`random` 只按概率抽签、不暴露任何模型工具。
+- 默认「随机+模型」：刚装好时不用等抽签，直接让麦麦"说一句"就能试听；「纯随机」只按概率抽签、不暴露任何模型工具。
 - 同一聊天流在 `trigger.decision_ttl`（默认 10 秒）内复用上一次的抽签结果，避免连发多条时概率失真。
 - **默认概率 0.15**：低于 0.1 几乎察觉不到，想更频繁调到 0.25–0.4、想安静降到 0.05；再叠加下面两条过滤，实际出语音比例会略低于这个数。
-- `random_requires_chinese = true`（默认）时，随机抽中但清洗后仍含英文字母的改发文字（`token`、`LLM` 会被逐字母念）；模型主动请求、`llm_trigger`、`voice_only` 不受限制。两种模型工具只在对应模式下暴露。
+- `random_requires_chinese = true`（默认）时，随机抽中但清洗后仍含英文字母的改发文字（`token`、`LLM` 会被逐字母念）；模型主动请求、「语音优先」「全量语音」不受限制。两种模型工具只在对应模式下暴露。
 - 两个加强项，**0.5.6 起默认都开**（不需要可在配置里关掉）：`trigger.mention_priority` 让被 @ / 点名后的下一条回复按 0.6 概率出声（一次性、90 秒过期，`@所有人` 不算）；`trigger.emotion_weighting` 让带感叹号、连续问号、波浪号、叠字、表情的回复按项加概率（每项 +0.04，最多 +0.2）。判定用**清洗前的原始回复**（清洗会把 `？？`、`～`、`…`、emoji 折掉），两者只影响抽签，不改写文本。
 
 ## 429 与超时
@@ -227,11 +227,11 @@ text = "早上好，今天也要加油呀"
 | `text` | 要朗读的文本（必填，受 `general.max_text_length` 限制） |
 | `stream_id` | 给了就发送到该会话；不给只返回音频 |
 | `return_audio` | 指定 `stream_id` 时，是否同时在结果里返回 base64 音频 |
-| `token` | 必须原样传入当前口令（留空时自动生成，见下）；`api.auth_mode = "off"` 时不需要 |
+| `token` | 必须原样传入当前口令（留空时自动生成，见下）；`api.auth_mode` 为「关闭」时不需要 |
 
 返回 `{"success": true, "seconds": 3.2, "audio_base64": "..."}`（发送成功且未要音频时不含 `audio_base64`）；失败返回 `{"success": false, "error": "..."}`。
 
-宿主调用 API 时**不会带上调用方身份**，所以这里用共享口令而不是按插件 id 白名单。默认 `api.enabled = true`、`api.auth_mode = "token"`、`token` 留空：插件首次启动会自动生成一个随机口令，写进插件数据目录的 `api-token.txt`，重启沿用；私聊 `/voice status` 可以看到它的明文，调用方把同一个值放进 `token` 参数即可。想固定口令就直接填 `token`；确实不需要校验（仅限完全可信的本机环境）就把 `api.auth_mode` 改成 `"off"`。全局限流 `api.rate_limit_seconds` 默认 5 秒。
+宿主调用 API 时**不会带上调用方身份**，所以这里用共享口令而不是按插件 id 白名单。默认 `api.enabled = true`、`api.auth_mode` 为「口令」、`token` 留空：插件首次启动会自动生成一个随机口令，写进插件数据目录的 `api-token.txt`，重启沿用；私聊 `/voice status` 可以看到它的明文，调用方把同一个值放进 `token` 参数即可。想固定口令就直接填 `token`；确实不需要校验（仅限完全可信的本机环境）就把 `api.auth_mode` 改成「关闭」（旧写法 `"off"` 仍兼容）。全局限流 `api.rate_limit_seconds` 默认 5 秒。
 
 ## 唱歌点播（0.7.0）
 
@@ -319,9 +319,9 @@ intent_patterns = ["(?:唱|来|放|点)一?(?:首|个)"]
 
 ```toml
 [filters]
-group_mode = "whitelist"
+group_mode = "白名单"
 group_ids = ["123456789"]
-private_mode = "all"
+private_mode = "全部"
 ```
 
 `group_mode` 与 `private_mode` 都不是 `all` 时，插件会记录入站消息的群号 / 对方 QQ 号（`chat.receive.before_process`），出站时按名单判断；两者都是 `all` 时不记录，零额外开销。拿不到对方身份时（映射过期等）一律保持文字，不误放行。
@@ -348,7 +348,7 @@ private_mode = "all"
 | `plugin.enabled` | `true` | 总开关 |
 | `mimo.api_key` | 空 | MiMo 官方 API Key |
 | `voice.preset` | `理塘王` | 音色：`理塘王` / `可爱少女` / `冰糖` / `茉莉` / `自定义`（后两者是 MiMo 官方预置女声；旧写法会自动换成中文名） |
-| `trigger.mode` | `random_llm` | 见「触发方式」 |
+| `trigger.mode` | 随机+模型 | 见「触发方式」（旧写法 `random_llm` 仍兼容） |
 | `trigger.probability` | `0.15` | 随机模式下每条回复转语音的概率。低于 0.1 基本感知不到，太高会显得吵 |
 | `trigger.short_reply_max_chars` | `60` | 随机转语音的字数门槛（0 = 不限制）；模型主动请求不受限 |
 | `general.max_text_length` | `300` | 单条语音最多念多少字，超出按 `overflow_policy` 处理 |
@@ -396,13 +396,13 @@ private_mode = "all"
 | `triggers.rules` | 一条：`用语音` / `任意` | 触发词规则：`word` + `mode`（任意 / 头 / 尾） |
 | `delivery.text_first` | `true` | 并存时文字先发还是语音先发 |
 | `api.enabled` | `true` | 是否开放 `voice_say` 给其他插件 |
-| `api.auth_mode` | `token` | `token` = 校验访问口令；`off` = 不校验（任何插件都能调用，慎用） |
+| `api.auth_mode` | 口令 | 口令 = 校验访问口令；关闭 = 不校验（任何插件都能调用，慎用）；旧写法 `token` / `off` 仍兼容 |
 | `api.token` | 空 | 访问口令；留空自动生成并存入 `api-token.txt`（重启沿用），私聊 `/voice status` 查看 |
 | `api.rate_limit_seconds` | `5.0` | 全局调用间隔（秒），0 = 不限 |
 | `scheduled.enabled` | `false` | 是否启用内建定时语音 |
 | `scheduled.entries` | `[]` | 定时条目（time / days / target / text / content，最多 20 条） |
-| `filters.group_mode` | `all` | 群聊放行：`all` / `whitelist` / `blacklist` |
-| `filters.private_mode` | `all` | 私聊放行：`all` / `whitelist` / `blacklist` |
+| `filters.group_mode` | 全部 | 群聊放行：全部 / 白名单 / 黑名单（旧写法 `all` / `whitelist` / `blacklist` 仍兼容） |
+| `filters.private_mode` | 全部 | 私聊放行：全部 / 白名单 / 黑名单（旧写法同上） |
 | `filters.group_ids` | `[]` | 群号列表 |
 | `filters.private_user_ids` | `[]` | 私聊对方 QQ 号列表 |
 
@@ -434,7 +434,7 @@ private_mode = "all"
 │   ├── song_library.py          # 曲库：songs.json 读写 / 匹配 / 别名与标签
 │   ├── song_media.py            # 音频探测（mp3 / wav / flac 时长）与 wav 降采样
 │   └── pending.py               # 临时池：入站音频旁路落盘、认领与过期清理
-├── tests/                       # 650 条断言，不依赖 pytest
+├── tests/                       # 660 条断言，不依赖 pytest
 ├── config.example.toml
 ├── _manifest.json
 ├── assets/icon.svg              # 商店图标
@@ -452,14 +452,14 @@ private_mode = "all"
 
 ## FAQ
 
-**为什么这条回复没出语音？** 走随机路径（默认 `random_llm` 也是随机抽签）时要同时满足四条：
+**为什么这条回复没出语音？** 走随机路径（默认「随机+模型」也是随机抽签）时要同时满足四条：
 
 1. `trigger.probability` 抽中（默认 15%）；
 2. 文本不超过 `trigger.short_reply_max_chars`（默认 60 字）；
 3. 文本里没有 2 个以上连续英文（`trigger.random_requires_chinese`）；
 4. 该群 / 私聊在 `filters` 放行名单里。
 
-模型主动请求（`random_llm` 的 `mimo_voice_say`）只跳过第 2 条，其余仍生效。
+模型主动请求（「随机+模型」下的 `mimo_voice_say`）只跳过第 2 条，其余仍生效。
 
 **明明抽中了，收到的却是文字？** 合成超时（25 秒）、上游 5xx、返回静音或音频异常都会回退文字，日志里有一行 `语音合成失败（...），回退文字`。
 
@@ -498,9 +498,10 @@ private_mode = "all"
 
 ### 0.8.0
 
-- **API 口令默认化**：`api.token` 留空不再等于「不校验」，而是自动生成一个 32 字符随机口令并写入插件数据目录 `api-token.txt`，重启沿用、不轮换；`/voice status`（仅管理员私聊）明文显示当前口令。新增 `api.auth_mode`（`token` / `off`），选 `off` 时完全关闭校验并在日志里告警一次。**不兼容变更**：依赖「留空即免口令」的调用方升级后需要带上前缀口令，或把 `auth_mode` 改成 `off`。
+- **API 口令默认化**：`api.token` 留空不再等于「不校验」，而是自动生成一个 32 字符随机口令并写入插件数据目录 `api-token.txt`，重启沿用、不轮换；`/voice status`（仅管理员私聊）明文显示当前口令。新增 `api.auth_mode`（口令 / 关闭），选「关闭」时完全关闭校验并在日志里告警一次。**不兼容变更**：依赖「留空即免口令」的调用方升级后需要带上前缀口令，或把 `auth_mode` 改成 `off`。
 - **配置页全面汉化**：12 个小节的所有字段都补了 `json_schema_extra.label`（此前回退显示英文字段名），定时条目、触发词规则这类列表项的子字段也一并补上；新增单测扫描 schema，以后加字段漏写中文标签会直接失败。
-- 测试从 636 条增至 650 条；`config.example.toml` 新增 `api.auth_mode`（模型字段 76 → 77 项）。
+- 配置项的下拉选项值全部改成中文（触发模式、超长处理、英文策略、放行方式、认证方式、内容类型）；旧英文值在加载时自动换算，老 `config.toml` 不用手改，新保存的配置会写成中文值。
+- 测试从 636 条增至 660 条；`config.example.toml` 新增 `api.auth_mode`（模型字段 76 → 77 项）。
 
 ### 0.7.0
 
@@ -552,7 +553,7 @@ python -c "import tomllib; tomllib.load(open('config.example.toml','rb'))"
 pip install -r requirements-dev.txt
 ruff check .
 mypy plugin.py core   # 需先装 maibot-plugin-sdk，否则基类被当作 Any，会漏掉 self.config 的类型问题
-python tests/run_all.py     # 十五组共 650 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
+python tests/run_all.py     # 十五组共 660 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
 ```
 
 Windows 上等价的一条命令：`pwsh -File tools/run_checks.ps1`（已处理控制台编码与临时目录的差异）。

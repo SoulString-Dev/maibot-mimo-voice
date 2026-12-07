@@ -139,10 +139,10 @@ def test_api(module) -> int:
             mention_enabled=True, mention_probability=0.6, emotion_enabled=True, emotion_step=0.04,
             emotion_cap=0.2, trigger_enabled=False, trigger_ttl=90.0, trigger_rules=(),
             trigger_active=False, session_on=True, session_label="私聊", api_enabled=True,
-            api_auth="off", api_token="",
+            api_auth="关闭", api_token="",
         )
     )
-    check.check("status 标明认证关闭", "认证=off" in off_text)
+    check.check("status 标明认证关闭", "认证=关闭" in off_text)
     return check.report()
 
 

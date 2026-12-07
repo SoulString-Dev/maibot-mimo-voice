@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
-from typing import List, Literal
+from typing import Dict, List, Literal, Tuple
 from urllib.parse import urlsplit
 
 from maibot_sdk import Field, PluginConfigBase
@@ -15,6 +15,31 @@ from .song_intent import DEFAULT_PATTERNS as _INTENT_DEFAULT_PATTERNS
 from .song_intent import DEFAULT_RANDOM_PATTERNS as _RANDOM_DEFAULT_PATTERNS
 
 _CONFIG_WARNINGS: List[str] = []
+
+# 0.8.0 起选项值统一用中文显示；旧的英文写法继续接受，加载时自动换算。
+_MODE_ALIASES = {"random": "纯随机", "random_llm": "随机+模型", "llm_trigger": "语音优先", "voice_only": "全量语音"}
+_MODE_VALUES = ("纯随机", "随机+模型", "语音优先", "全量语音")
+_OVERFLOW_ALIASES = {"truncate": "截断", "text": "保留文字"}
+_OVERFLOW_VALUES = ("截断", "保留文字")
+_ENGLISH_ALIASES = {"keep": "原样", "strip_tics": "只删口癖", "strip": "全部删除"}
+_ENGLISH_VALUES = ("原样", "只删口癖", "全部删除")
+_FILTER_ALIASES = {"all": "全部", "whitelist": "白名单", "blacklist": "黑名单"}
+_FILTER_VALUES = ("全部", "白名单", "黑名单")
+_AUTH_ALIASES = {"token": "口令", "off": "关闭"}
+_AUTH_VALUES = ("口令", "关闭")
+_CONTENT_ALIASES = {"text": "固定文本"}
+_CONTENT_VALUES = ("固定文本",)
+
+
+def _canonical_choice(value: object, aliases: Dict[str, str], allowed: Tuple[str, ...], label: str) -> str:
+    """把旧英文写法 / 中文写法统一成中文规范值；认不出时抛出可读的错误。"""
+    text = str(value or "").strip()
+    canonical = aliases.get(text) or aliases.get(text.lower())
+    if canonical is None and text in allowed:
+        canonical = text
+    if canonical is None:
+        raise ValueError(f"未知的{label} {value!r}，只能是 {'、'.join(allowed)}")
+    return canonical
 
 
 def add_config_warning(message: str) -> None:
@@ -68,57 +93,59 @@ class TriggerConfig(PluginConfigBase):
 
     __ui_label__ = "触发策略"
 
-    mode: Literal["random", "random_llm", "llm_trigger", "voice_only"] = Field(
+    mode: Literal["纯随机", "随机+模型", "语音优先", "全量语音"] = Field(
         json_schema_extra={"label": "触发模式"},
-        default="random_llm",
-        description="random_llm=概率抽签 + 模型可主动请求语音（mimo_voice_say，默认）；"
-        "random=只按概率转语音、不暴露工具；"
-        "llm_trigger=语音优先、LLM 判断内容更适合文字时改文字；voice_only=所有纯文本都转语音",
+        default="随机+模型",
+        description="纯随机=按概率抽签，不把语音工具给模型；"
+        "随机+模型（默认）=按概率抽签，同时允许模型自己决定请求语音；"
+        "语音优先=默认转语音，模型判断内容更适合文字时改回文字；"
+        "全量语音=所有纯文本回复都转语音。兼容旧写法 random / random_llm / llm_trigger / voice_only",
     )
     probability: float = Field(
         json_schema_extra={"label": "随机触发概率"},
         default=0.15,
         ge=0.0,
         le=1.0,
-        description="random / random_llm 模式下，每条回复转语音的概率；建议 0.15 以上，低于 0.1 几乎感知不到",
+        description="「纯随机」与「随机+模型」模式下，每条回复转语音的概率；建议 0.15 以上，低于 0.1 几乎感知不到",
     )
     decision_ttl: float = Field(
         json_schema_extra={"label": "判定有效期（秒）"},
         default=10.0,
         ge=0.0,
         le=300.0,
-        description="判定有效期（秒）：同一条聊天流在这么短时间内复用上一次的抽签/模型选择结果，避免逐条翻来覆去",
+        description="判定有效期（秒）：若这条流上一次判定为发语音，接下来这么多秒内的文字回复也沿用「发语音」，避免逐条来回切换；0=每条重新判定",
     )
     short_reply_max_chars: int = Field(
         json_schema_extra={"label": "短句字数上限"},
         default=60,
         ge=0,
         le=400,
-        description="短句门槛：超过该字数的回复不转语音，0 表示不限制。只约束随机触发，模型主动要语音不受限",
+        description="超过该字数的回复不转语音（长文本合成慢、超时风险高）；只影响随机抽签这一条路径，模型主动要语音、触发词命中、语音优先/全量语音都不受限制；0=不限制",
     )
-    overflow_policy: Literal["truncate", "text"] = Field(
+    overflow_policy: Literal["截断", "保留文字"] = Field(
         json_schema_extra={"label": "超长处理"},
-        default="text",
-        description="超过 general.max_text_length 时：truncate=截断后合成；text=保留文字不发语音",
+        default="保留文字",
+        description="超过「单条最大字数」时怎么办：截断=截到上限后照常合成；保留文字=这条不转语音、只发文字（默认）。"
+        "兼容旧写法 truncate / text",
     )
-    english_policy: Literal["keep", "strip_tics", "strip"] = Field(
+    english_policy: Literal["原样", "只删口癖", "全部删除"] = Field(
         json_schema_extra={"label": "英文处理"},
-        default="strip_tics",
-        description="英文处理：keep=原样念（会把 ww/emmm 读成字母）；"
-        "strip_tics=只删 ww/emmm/ohhhhhhh 这类口癖，保留 LLM/token/cos 等真词；"
-        "strip=删掉所有两个字母以上的拉丁串（会误伤真词，慎用）",
+        default="只删口癖",
+        description="原样=照读，会把 ww/emmm 念成字母；"
+        "只删口癖（默认）=删掉 ww/emmm/ohhhhhhh 这类重复口癖，保留 LLM/token/cos 等真词；"
+        "全部删除=删掉所有两个字母以上的拉丁串（会误伤真词，慎用）。兼容旧写法 keep / strip_tics / strip",
     )
     random_requires_chinese: bool = Field(
         json_schema_extra={"label": "含英文改发文字"},
         default=True,
         description="随机触发时，清洗后仍含英文字母的回复改为发文字（避免把 token/LLM 念成字母）；"
-        "模型主动要语音、llm_trigger、voice_only 不受此限制；点名那一次也不受限制",
+        "模型主动要语音、语音优先、全量语音都不受此限制；点名那一次也不受限制",
     )
     mention_priority: bool = Field(
-        json_schema_extra={"label": "@/点名优先"},
+        json_schema_extra={"label": "@ / 点名调整概率"},
         default=True,
-        description="被 @ 或点名后提高这一次回复的语音概率（默认开）；只对下一次出站回复生效，"
-        "超过 mention_ttl_seconds 自动作废",
+        description="被 @ 或被点名后，把下一次回复的语音概率直接调整为「点名时语音概率」的数值（默认开）；"
+        "只对下一次出站回复生效，用掉或超过「点名优先有效期」即失效",
     )
     mention_probability: float = Field(
         json_schema_extra={"label": "点名时语音概率"},
@@ -132,7 +159,7 @@ class TriggerConfig(PluginConfigBase):
         default=90.0,
         ge=0.0,
         le=3600.0,
-        description="点名优先的有效期（秒）：下一次回复用掉即清，没用到就到期作废",
+        description="点名带来的概率调整只在这么多秒内有效，且只用一次：下一次回复用掉即清，没用到就到期作废",
     )
     emotion_weighting: bool = Field(
         json_schema_extra={"label": "情绪加权"},
@@ -155,6 +182,21 @@ class TriggerConfig(PluginConfigBase):
         description="情绪加权最多加多少概率：0.15 的基准最多抬到 0.35",
     )
 
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _canonical_mode(cls, value: object) -> str:
+        return _canonical_choice(value, _MODE_ALIASES, _MODE_VALUES, "触发模式")
+
+    @field_validator("overflow_policy", mode="before")
+    @classmethod
+    def _canonical_overflow(cls, value: object) -> str:
+        return _canonical_choice(value, _OVERFLOW_ALIASES, _OVERFLOW_VALUES, "超长处理")
+
+    @field_validator("english_policy", mode="before")
+    @classmethod
+    def _canonical_english(cls, value: object) -> str:
+        return _canonical_choice(value, _ENGLISH_ALIASES, _ENGLISH_VALUES, "英文处理")
 
 class TriggerWordRule(PluginConfigBase):
     """一条触发词规则：词 + 出现位置。"""
@@ -209,15 +251,22 @@ class FilterConfig(PluginConfigBase):
 
     __ui_label__ = "放行规则"
 
-    group_mode: Literal["all", "whitelist", "blacklist"] = Field(
+    @field_validator("group_mode", "private_mode", mode="before")
+    @classmethod
+    def _canonical_filter_mode(cls, value: object) -> str:
+        return _canonical_choice(value, _FILTER_ALIASES, _FILTER_VALUES, "放行方式")
+
+    group_mode: Literal["全部", "白名单", "黑名单"] = Field(
         json_schema_extra={"label": "群聊放行方式"},
-        default="all",
-        description="群聊放行方式：all=全部放行；whitelist=仅 group_ids 内的群转语音；blacklist=group_ids 内的群保持文字",
+        default="全部",
+        description="全部=所有群都放行；白名单=只有「群号列表」里的群转语音；黑名单=「群号列表」里的群保持文字。"
+        "兼容旧写法 all / whitelist / blacklist",
     )
-    private_mode: Literal["all", "whitelist", "blacklist"] = Field(
+    private_mode: Literal["全部", "白名单", "黑名单"] = Field(
         json_schema_extra={"label": "私聊放行方式"},
-        default="all",
-        description="私聊放行方式：all=全部放行；whitelist=仅 private_user_ids 内的对方转语音；blacklist=private_user_ids 内的对方保持文字",
+        default="全部",
+        description="全部=所有私聊都放行；白名单=只有「私聊用户列表」里的人转语音；黑名单=列表里的人保持文字。"
+        "兼容旧写法 all / whitelist / blacklist",
     )
     group_ids: List[str] = Field(
         default_factory=list,
@@ -261,14 +310,20 @@ class ApiConfig(PluginConfigBase):
 
     __ui_label__ = "对外 API"
 
+    @field_validator("auth_mode", mode="before")
+    @classmethod
+    def _canonical_auth_mode(cls, value: object) -> str:
+        return _canonical_choice(value, _AUTH_ALIASES, _AUTH_VALUES, "认证方式")
+
     enabled: bool = Field(
         json_schema_extra={"label": "启用语音 API"}, default=True, description="是否允许其他插件调用 voice_say"
     )
-    auth_mode: Literal["token", "off"] = Field(
+    auth_mode: Literal["口令", "关闭"] = Field(
         json_schema_extra={"label": "认证方式"},
-        default="token",
-        description="token=校验访问口令（默认）；off=不校验，任何插件都能调用 voice_say。"
-        "宿主调用 API 时不传调用方身份，关掉校验后无法区分调用方，请只在完全可信的环境里使用",
+        default="口令",
+        description="口令=校验访问口令（默认）；关闭=不校验，任何插件都能调用 voice_say。"
+        "宿主调用 API 时不传调用方身份，关掉校验后无法区分调用方，请只在完全可信的环境里使用。"
+        "兼容旧写法 token / off",
     )
     token: str = Field(
         json_schema_extra={"label": "访问口令"},
@@ -303,9 +358,16 @@ class ScheduleEntry(PluginConfigBase):
     text: str = Field(json_schema_extra={"label": "朗读文本"}, default="", description="要朗读的固定文本")
     content: str = Field(
         json_schema_extra={"label": "内容类型"},
-        default="text",
-        description="目前只支持 text；llm 预留给后续版本，填其他值会在启动时告警并跳过",
+        default="固定文本",
+        description="目前只支持「固定文本」（按「朗读文本」原样念）；填其他值会在启动时告警并跳过。兼容旧写法 text",
     )
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _canonical_content(cls, value: object) -> str:
+        """只把旧写法 text 换成中文；认不出的值原样保留，由父级校验跳过该条并告警。"""
+        text = str(value or "").strip()
+        return _CONTENT_ALIASES.get(text) or _CONTENT_ALIASES.get(text.lower()) or text
 
 
 class ScheduledConfig(PluginConfigBase):
@@ -345,8 +407,8 @@ def _schedule_entry_problem(entry: ScheduleEntry) -> str:
         return "target 不能为空"
     if not (entry.text or "").strip():
         return "text 不能为空"
-    if entry.content != "text":
-        return "content 目前只支持 text"
+    if entry.content != "固定文本":
+        return "content 目前只支持「固定文本」"
     return ""
 
 
@@ -374,7 +436,7 @@ class VoiceConfig(PluginConfigBase):
     auto_prepare_reference: bool = Field(
         json_schema_extra={"label": "自动整理参考音频"},
         default=True,
-        description="single_file 且参考是 WAV 时，发送前自动切成单句、去掉长静音、拼到约 3.7 秒（3–5 秒区间）并峰值归一到 -3 dBFS，"
+        description="开着更稳（默认开）：参考音频是 WAV 且策略为「直接用一个文件」时，发送前自动切成单句、去掉长静音、拼到约 3.7 秒（3–5 秒区间）并把峰值归一到 -3 dBFS，"
         "结果缓存在运行时目录；已经是短而干净的素材则原样使用。实测长参考（8 秒、多段、静音 18%）更容易出现音色漂移和刺耳，建议保持开启",
     )
     style_instruction: str = Field(
@@ -471,14 +533,14 @@ class DeliveryConfig(PluginConfigBase):
         json_schema_extra={"label": "失败回退文字"}, default=True, description="合成失败/超时时是否回退发送文字"
     )
     keep_text: bool = Field(
-        json_schema_extra={"label": "语音外再发文字"},
+        json_schema_extra={"label": "同时发语音和文字"},
         default=False,
-        description="语音之外再发一条文字（0.6.0 起）；开启后文字要等语音合成完成才发，最坏等一个合成超时",
+        description="开启后每条回复拆成两条消息：一条文字 + 一条语音（默认关，只发语音）；文字要等语音就绪才发，最坏等一个合成超时",
     )
     text_first: bool = Field(
-        json_schema_extra={"label": "文字在前"},
+        json_schema_extra={"label": "文字在语音之前"},
         default=True,
-        description="并存时的顺序：True=文字先、语音后；False=语音先、文字后",
+        description="同时发文字和语音时的顺序：开=先发文字、再发语音；关=先发语音、再发文字",
     )
     skip_when_busy: bool = Field(
         json_schema_extra={"label": "忙时直接发文字"},
@@ -488,7 +550,7 @@ class DeliveryConfig(PluginConfigBase):
     timbre_match: bool = Field(
         json_schema_extra={"label": "音色对齐"},
         default=True,
-        description="音色对齐：按参考音频的频谱补偿每条输出，让每次合成的音色更接近参考（默认开启）",
+        description="按参考音频的频谱给每条合成结果做补偿，让音色更接近参考（默认开）；补偿量始终限制在 ±6 dB 内，偏差太大时会自动减弱",
     )
     timbre_match_strength: float = Field(
         json_schema_extra={"label": "音色对齐强度"},
@@ -515,7 +577,7 @@ class DeliveryConfig(PluginConfigBase):
     peak_normalize: bool = Field(
         json_schema_extra={"label": "峰值归一"},
         default=True,
-        description="把峰值统一拉到 -1.5 dBFS，解决有的条小声有的条刺耳",
+        description="把每条语音的最大音量统一拉到 -1.5 dBFS，避免有的条小声、有的条刺耳（默认开）",
     )
 
 
@@ -633,7 +695,11 @@ class SongsConfig(PluginConfigBase):
         description="群里要求被 @ 或点名才触发意图层；关掉后只要正则命中就注入候选（误触发会变多）",
     )
     intent_candidates: int = Field(
-        json_schema_extra={"label": "候选数量"}, default=5, ge=1, le=10, description="意图层最多给模型几条候选"
+        json_schema_extra={"label": "候选数量"},
+        default=5,
+        ge=1,
+        le=10,
+        description="意图层命中后，一次给模型几条候选歌名（按匹配度从高到低）；调大更容易挑中想要的歌，但也会多占上下文",
     )
     sing_group_cooldown_seconds: float = Field(
         json_schema_extra={"label": "会话点歌冷却（秒）"},

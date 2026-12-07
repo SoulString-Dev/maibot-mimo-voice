@@ -83,9 +83,9 @@ def touches_digit(text: str, match: Any) -> bool:
 
 
 def apply_english_policy(text: str, policy: str) -> str:
-    if policy == "keep":
+    if policy == "原样":
         return text
-    if policy == "strip":
+    if policy == "全部删除":
         return _LATIN_PATTERN.sub("", text)
     return _LATIN_PATTERN.sub(
         lambda m: "" if is_tic_token(m.group(0)) and not touches_digit(text, m) else m.group(0),

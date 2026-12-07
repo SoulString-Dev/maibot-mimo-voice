@@ -423,7 +423,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
     def api_token(self) -> str:
         """当前生效的访问口令（0.8.0）：配置优先，留空则读取或生成并持久化一个随机口令。"""
         api = self.config.api
-        if api.auth_mode == "off":
+        if api.auth_mode == "关闭":
             return ""
         configured = (api.token or "").strip()
         if configured:
@@ -447,7 +447,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         api = self.config.api
         if not api.enabled:
             return
-        if api.auth_mode == "off":
+        if api.auth_mode == "关闭":
             self.ctx.logger.warning("api.auth_mode=off：voice_say 不校验口令，任何插件都能调用")
             return
         self.api_token()
@@ -1239,20 +1239,20 @@ class MiMoVoicePlugin(MaiBotPlugin):
     def _filter_allows(self, scope: str, group_id: str, user_id: str) -> bool:
         if scope == "group":
             mode = self.config.filters.group_mode
-            if mode == "all":
+            if mode == "全部":
                 return True
             ident = group_id
             listed = ident in self._normalize_ids(self.config.filters.group_ids)
         else:
             mode = self.config.filters.private_mode
-            if mode == "all":
+            if mode == "全部":
                 return True
             ident = user_id
             listed = ident in self._normalize_ids(self.config.filters.private_user_ids)
         if not ident:
             # 拿不到对方身份（入站映射过期等）：whitelist 保守拦截；
             # blacklist 无法确认命中就放行，否则私聊语音会在闲置 12 小时后静默失效
-            if mode == "blacklist":
+            if mode == "黑名单":
                 self._warn_once(
                     f"filter:{scope}",
                     "%s 的对方身份未知（入站映射已过期），按 blacklist 规则放行；如需严格拦截请用 whitelist",
@@ -1260,7 +1260,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
                 )
                 return True
             return False
-        return listed if mode == "whitelist" else not listed
+        return listed if mode == "白名单" else not listed
 
     def _remember_scope(self, scope: str, session_id: str, group_id: str, user_id: str) -> None:
         if not session_id:
@@ -1302,7 +1302,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         order=HookOrder.EARLY,
     )
     async def remember_scope(self, message: Optional[Dict[str, Any]] = None, **kwargs: Any) -> None:
-        if self.config.filters.group_mode == "all" and self.config.filters.private_mode == "all":
+        if self.config.filters.group_mode == "全部" and self.config.filters.private_mode == "全部":
             return  # 全放行不需要维护映射，避免每条入站消息都走一遍
         payload = message if isinstance(message, dict) else {}
         session_id = str(payload.get("session_id") or "").strip()
@@ -2714,7 +2714,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         if not cleaned:
             return None
         if len(cleaned) > int(self.config.general.max_text_length):
-            if self.config.trigger.overflow_policy == "text":
+            if self.config.trigger.overflow_policy == "保留文字":
                 return None
             cleaned = cleaned[: int(self.config.general.max_text_length)].rstrip("，,、 ") + "。"
         return cleaned
@@ -2752,11 +2752,11 @@ class MiMoVoicePlugin(MaiBotPlugin):
         if trigger_hit is not None:
             return True, f"trigger:{trigger_hit[0]}", 1.0
         mode = self.config.trigger.mode
-        if mode == "voice_only":
-            return True, "voice_only", 1.0
-        if mode == "llm_trigger":
-            return (not self._text_override_active(stream_id)), "llm_trigger", 1.0
-        if mode == "random_llm" and self._llm_voice_request_active(stream_id):
+        if mode == "全量语音":
+            return True, "全量语音", 1.0
+        if mode == "语音优先":
+            return (not self._text_override_active(stream_id)), "语音优先", 1.0
+        if mode == "随机+模型" and self._llm_voice_request_active(stream_id):
             # 模型点名要语音时不受短句上限约束，长句也可以，只是要过 max_text_length
             return True, "llm_request", 1.0
         if not self._short_enough(text):
@@ -2939,11 +2939,11 @@ class MiMoVoicePlugin(MaiBotPlugin):
         tool_definitions = kwargs.get("tool_definitions")
         if not isinstance(tool_definitions, list):
             return None
-        # random / voice_only 模式由抽样决定，不需要模型参与；
-        # llm_trigger 只保留"改文字"工具，random_llm 只保留"要语音"工具。
+        # 「纯随机」/「全量语音」由抽样或固定规则决定，不需要模型参与；
+        # 「语音优先」只保留"改文字"工具，「随机+模型」只保留"要语音"工具。
         allowed = {
-            "llm_trigger": {self._TOOL_TEXT_REPLY},
-            "random_llm": {self._TOOL_VOICE_SAY},
+            "语音优先": {self._TOOL_TEXT_REPLY},
+            "随机+模型": {self._TOOL_VOICE_SAY},
         }.get(self.config.trigger.mode, set())
         hidden = {self._TOOL_TEXT_REPLY, self._TOOL_VOICE_SAY} - allowed
         # 播放工具只在「这一轮刚命中点歌意图」时暴露：曲库为空、或没命中时都给模型看见，
@@ -3411,8 +3411,8 @@ class MiMoVoicePlugin(MaiBotPlugin):
 
     async def _run_scheduled(self, index: int, entry: Any) -> None:
         label = f"{entry.time} {entry.days}".strip()
-        content = str(entry.content or "text").strip().lower()
-        if content != "text":
+        content = str(entry.content or "固定文本").strip()
+        if content != "固定文本":
             self._warn_once(
                 f"scheduled:{index}:content",
                 "定时条目 %s 的 content=%r 暂不支持，已跳过（目前只支持固定文本）",
@@ -3528,7 +3528,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         api = self.config.api
         if not api.enabled:
             return {"success": False, "error": "语音 API 已关闭"}
-        if api.auth_mode != "off":
+        if api.auth_mode != "关闭":
             expected = self.api_token()
             if expected and str(token or "") != expected:
                 return {"success": False, "error": "token 不正确"}

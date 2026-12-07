@@ -55,9 +55,9 @@ defaults = {
     "scheduled_entries": [(e.time, e.days, e.target, e.text) for e in config.scheduled.entries],
 }
 expected = {
-    "mode": "random_llm",
+    "mode": "随机+模型",
     "probability": 0.15,
-    "english_policy": "strip_tics",
+    "english_policy": "只删口癖",
     "random_requires_chinese": True,
     "mention_priority": True,
     "mention_probability": 0.6,
@@ -225,6 +225,32 @@ missing_items = [
     if not CJK.search(field_label(model, name))
 ]
 checker.equal("列表项子字段 label 全中文", missing_items, [])
-checker.equal("认证方式默认 token", config.api.auth_mode, "token")
+checker.equal("认证方式默认口令", config.api.auth_mode, "口令")
+
+# ---------------------------------------------------------------- 选项兼容（0.8.0）
+compat = cfg.MiMoVoiceConfig(
+    trigger={"mode": "random", "overflow_policy": "truncate", "english_policy": "keep"},
+    filters={"group_mode": "whitelist", "private_mode": "blacklist"},
+    api={"auth_mode": "off"},
+    scheduled={"entries": [
+        {"time": "08:30", "days": "daily", "target": "g1", "text": "旧写法", "content": "text"},
+    ]},
+)
+checker.equal("旧英文 mode 换算", compat.trigger.mode, "纯随机")
+checker.equal("旧英文超长处理换算", compat.trigger.overflow_policy, "截断")
+checker.equal("旧英文英文策略换算", compat.trigger.english_policy, "原样")
+checker.equal("旧英文群放行换算", compat.filters.group_mode, "白名单")
+checker.equal("旧英文私聊放行换算", compat.filters.private_mode, "黑名单")
+checker.equal("旧英文认证方式换算", compat.api.auth_mode, "关闭")
+checker.equal("旧 text 内容类型换算", compat.scheduled.entries[0].content, "固定文本")
+cn = cfg.MiMoVoiceConfig(trigger={"mode": "全量语音"}, api={"auth_mode": "口令"})
+checker.equal("中文写法原样接受", (cn.trigger.mode, cn.api.auth_mode), ("全量语音", "口令"))
+compat.filters.group_mode = "whitelist"
+checker.equal("热更新赋值也换算", compat.filters.group_mode, "白名单")
+try:
+    cfg.MiMoVoiceConfig(trigger={"mode": "bogus"})
+    checker.check("未知触发模式报错", False)
+except Exception as exc:
+    checker.check("未知触发模式报错", "触发模式" in str(exc), str(exc)[:60])
 
 sys.exit(checker.report())

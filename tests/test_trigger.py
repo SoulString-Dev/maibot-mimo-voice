@@ -103,7 +103,7 @@ checker.check("情绪来源带标签", reason.startswith("emotion(") or reason =
 
 # 情绪加权不改变 voice_only / llm_trigger 的确定性
 plugin.__dict__["_plugin_config_instance"] = module.MiMoVoiceConfig(trigger={"mode": "voice_only"})
-checker.equal("voice_only 恒为真", plugin._should_convert("随便", "s", "group", "1", "2"), (True, "voice_only", 1.0))
+checker.equal("全量语音恒为真（旧写法 voice_only 仍可用）", plugin._should_convert("随便", "s", "group", "1", "2"), (True, "全量语音", 1.0))
 
 # 情绪看的是原始回复：清洗会把 ？？ 折成 ？、～ 折成逗号、emoji 删掉
 plugin.__dict__["_plugin_config_instance"] = module.MiMoVoiceConfig(
