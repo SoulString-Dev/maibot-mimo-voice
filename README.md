@@ -227,11 +227,11 @@ text = "早上好，今天也要加油呀"
 | `text` | 要朗读的文本（必填，受 `general.max_text_length` 限制） |
 | `stream_id` | 给了就发送到该会话；不给只返回音频 |
 | `return_audio` | 指定 `stream_id` 时，是否同时在结果里返回 base64 音频 |
-| `token` | 必须原样传入当前口令（留空时自动生成，见下）；`api.auth_mode` 为「关闭」时不需要 |
+| `token` | 必须原样传入当前口令（留空时自动生成，见下）；关掉口令校验（`api.auth_enabled = false`）时不需要 |
 
 返回 `{"success": true, "seconds": 3.2, "audio_base64": "..."}`（发送成功且未要音频时不含 `audio_base64`）；失败返回 `{"success": false, "error": "..."}`。
 
-宿主调用 API 时**不会带上调用方身份**，所以这里用共享口令而不是按插件 id 白名单。默认 `api.enabled = true`、`api.auth_mode` 为「口令」、`token` 留空：插件首次启动会自动生成一个随机口令，写进插件数据目录的 `api-token.txt`，重启沿用；私聊 `/voice status` 可以看到它的明文，调用方把同一个值放进 `token` 参数即可。想固定口令就直接填 `token`；确实不需要校验（仅限完全可信的本机环境）就把 `api.auth_mode` 改成「关闭」（旧写法 `"off"` 仍兼容）。全局限流 `api.rate_limit_seconds` 默认 5 秒。
+宿主调用 API 时**不会带上调用方身份**，所以这里用共享口令而不是按插件 id 白名单。默认 `api.enabled = true`、`api.auth_enabled = true`、`token` 留空：插件首次启动会自动生成一个随机口令，写进插件数据目录的 `api-token.txt`，重启沿用；私聊 `/voice status` 可以看到它的明文，调用方把同一个值放进 `token` 参数即可。想固定口令就直接填 `token`；确实不需要校验（仅限完全可信的本机环境）就把 `api.auth_enabled` 关掉。全局限流 `api.rate_limit_seconds` 默认 5 秒。
 
 ## 唱歌点播（0.7.0）
 
@@ -309,7 +309,7 @@ intent_patterns = ["(?:唱|来|放|点)一?(?:首|个)"]
 | `intent_names` | `[]` | 额外算作「点名」的称呼；bot 昵称与 `alias_names` 会自动从宿主配置读，这里补黑话 |
 | `require_mention` | `true` | 群里必须被 @ 或点名；关掉后正则命中就注入（误触发会变多） |
 | `intent_candidates` | `5` | 最多给模型看几首候选 |
-| `random_patterns` | `["(?:随机|随便|任意)(?:来|放)?(?:一)?(?:首|个)"]` | 随机点歌正则；命中后模型调用 `mimo_voice_play_random`，从曲库随机发一首（避开本会话最近 3 首） |
+| `random_patterns` | `["(?:随机|随便|任意)(?:唱|来|放)?(?:一)?(?:首|个)"]` | 随机点歌正则；命中后模型调用 `mimo_voice_play_random`，从曲库随机发一首（避开本会话最近 3 首） |
 
 注入只在命中后发生一次，同一会话 30 秒内不重复注入；上一轮注入的提示会在下一次 planner 请求前清掉。播放工具（`mimo_voice_play_song`）只在这一轮命中了意图时才暴露给模型——曲库为空、或没命中时都给模型看见，它会自己找机会放歌（线上确实发生过一次没点歌也播了）。
 
@@ -396,7 +396,7 @@ private_mode = "全部"
 | `triggers.rules` | 一条：`用语音` / `任意` | 触发词规则：`word` + `mode`（任意 / 头 / 尾） |
 | `delivery.text_first` | `true` | 并存时文字先发还是语音先发 |
 | `api.enabled` | `true` | 是否开放 `voice_say` 给其他插件 |
-| `api.auth_mode` | 口令 | 口令 = 校验访问口令；关闭 = 不校验（任何插件都能调用，慎用）；旧写法 `token` / `off` 仍兼容 |
+| `api.auth_enabled` | `true` | 口令校验开关：开 = 必须带对访问口令；关 = 不校验（任何插件都能调用，慎用） |
 | `api.token` | 空 | 访问口令；留空自动生成并存入 `api-token.txt`（重启沿用），私聊 `/voice status` 查看 |
 | `api.rate_limit_seconds` | `5.0` | 全局调用间隔（秒），0 = 不限 |
 | `scheduled.enabled` | `false` | 是否启用内建定时语音 |
@@ -434,7 +434,7 @@ private_mode = "全部"
 │   ├── song_library.py          # 曲库：songs.json 读写 / 匹配 / 别名与标签
 │   ├── song_media.py            # 音频探测（mp3 / wav / flac 时长）与 wav 降采样
 │   └── pending.py               # 临时池：入站音频旁路落盘、认领与过期清理
-├── tests/                       # 660 条断言，不依赖 pytest
+├── tests/                       # 664 条断言，不依赖 pytest
 ├── config.example.toml
 ├── _manifest.json
 ├── assets/icon.svg              # 商店图标
@@ -498,10 +498,11 @@ private_mode = "全部"
 
 ### 0.8.0
 
-- **API 口令默认化**：`api.token` 留空不再等于「不校验」，而是自动生成一个 32 字符随机口令并写入插件数据目录 `api-token.txt`，重启沿用、不轮换；`/voice status`（仅管理员私聊）明文显示当前口令。新增 `api.auth_mode`（口令 / 关闭），选「关闭」时完全关闭校验并在日志里告警一次。**不兼容变更**：依赖「留空即免口令」的调用方升级后需要带上前缀口令，或把 `auth_mode` 改成 `off`。
+- **API 口令默认化**：`api.token` 留空不再等于「不校验」，而是自动生成一个 32 字符随机口令并写入插件数据目录 `api-token.txt`，重启沿用、不轮换；`/voice status`（仅管理员私聊）明文显示当前口令。新增 `api.auth_enabled` 开关（默认开），关掉时完全关闭校验并在日志里告警一次。**不兼容变更**：依赖「留空即免口令」的调用方升级后需要带上前缀口令，或把 `api.auth_enabled` 关掉。
 - **配置页全面汉化**：12 个小节的所有字段都补了 `json_schema_extra.label`（此前回退显示英文字段名），定时条目、触发词规则这类列表项的子字段也一并补上；新增单测扫描 schema，以后加字段漏写中文标签会直接失败。
-- 配置项的下拉选项值全部改成中文（触发模式、超长处理、英文策略、放行方式、认证方式、内容类型）；旧英文值在加载时自动换算，老 `config.toml` 不用手改，新保存的配置会写成中文值。
-- 测试从 636 条增至 660 条；`config.example.toml` 新增 `api.auth_mode`（模型字段 76 → 77 项）。
+- 配置项的下拉选项值全部改成中文（触发模式、超长处理、英文策略、放行方式、内容类型）；旧英文值在加载时自动换算，老 `config.toml` 不用手改，新保存的配置会写成中文值。
+- 随机点歌的默认正则补上「唱」：`(?:随机|随便|任意)(?:唱|来|放)?(?:一)?(?:首|个)`，「随机唱一首」也能命中（`songs.random_patterns` 可自行覆盖）。
+- 测试从 636 条增至 664 条；`config.example.toml` 新增 `api.auth_enabled`（模型字段 76 → 77 项）。
 
 ### 0.7.0
 
@@ -553,7 +554,7 @@ python -c "import tomllib; tomllib.load(open('config.example.toml','rb'))"
 pip install -r requirements-dev.txt
 ruff check .
 mypy plugin.py core   # 需先装 maibot-plugin-sdk，否则基类被当作 Any，会漏掉 self.config 的类型问题
-python tests/run_all.py     # 十五组共 660 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
+python tests/run_all.py     # 十五组共 664 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
 ```
 
 Windows 上等价的一条命令：`pwsh -File tools/run_checks.ps1`（已处理控制台编码与临时目录的差异）。

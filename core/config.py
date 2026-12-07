@@ -25,8 +25,6 @@ _ENGLISH_ALIASES = {"keep": "原样", "strip_tics": "只删口癖", "strip": "�
 _ENGLISH_VALUES = ("原样", "只删口癖", "全部删除")
 _FILTER_ALIASES = {"all": "全部", "whitelist": "白名单", "blacklist": "黑名单"}
 _FILTER_VALUES = ("全部", "白名单", "黑名单")
-_AUTH_ALIASES = {"token": "口令", "off": "关闭"}
-_AUTH_VALUES = ("口令", "关闭")
 _CONTENT_ALIASES = {"text": "固定文本"}
 _CONTENT_VALUES = ("固定文本",)
 
@@ -310,26 +308,35 @@ class ApiConfig(PluginConfigBase):
 
     __ui_label__ = "对外 API"
 
-    @field_validator("auth_mode", mode="before")
-    @classmethod
-    def _canonical_auth_mode(cls, value: object) -> str:
-        return _canonical_choice(value, _AUTH_ALIASES, _AUTH_VALUES, "认证方式")
 
     enabled: bool = Field(
         json_schema_extra={"label": "启用语音 API"}, default=True, description="是否允许其他插件调用 voice_say"
     )
-    auth_mode: Literal["口令", "关闭"] = Field(
-        json_schema_extra={"label": "认证方式"},
-        default="口令",
-        description="口令=校验访问口令（默认）；关闭=不校验，任何插件都能调用 voice_say。"
-        "宿主调用 API 时不传调用方身份，关掉校验后无法区分调用方，请只在完全可信的环境里使用。"
-        "兼容旧写法 token / off",
+    @model_validator(mode="before")
+    @classmethod
+    def _auth_mode_compat(cls, data: object) -> object:
+        """兼容 0.8.0 开发期的 ``auth_mode`` 写法（token/off、口令/关闭），换算成开关。"""
+        if not isinstance(data, dict) or "auth_mode" not in data:
+            return data
+        copied = dict(data)
+        legacy = copied.pop("auth_mode")
+        if "auth_enabled" in copied:
+            return copied
+        text = str(legacy).strip().lower()
+        copied["auth_enabled"] = text not in ("off", "关闭", "false", "0", "no", "")
+        return copied
+
+    auth_enabled: bool = Field(
+        json_schema_extra={"label": "启用口令校验"},
+        default=True,
+        description="开=调用 voice_say 必须带对访问口令（默认）；关=不校验口令，任何插件都能调用。"
+        "宿主调用 API 时不传调用方身份，关掉校验后无法区分调用方，请只在完全可信的环境里使用。",
     )
     token: str = Field(
         json_schema_extra={"label": "访问口令"},
         default="",
         description="访问口令；留空=自动生成一个随机口令（保存在插件数据目录 api-token.txt，重启沿用，"
-        "私聊 /voice status 查看）。填了就按填的校验；认证方式为 off 时此值被忽略",
+        "私聊 /voice status 查看）。填了就按填的校验；关掉口令校验时此值被忽略",
     )
     rate_limit_seconds: float = Field(
         json_schema_extra={"label": "调用间隔（秒）"},

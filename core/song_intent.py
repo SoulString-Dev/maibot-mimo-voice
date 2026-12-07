@@ -18,7 +18,7 @@ MAX_PATTERNS = 20
 DEFAULT_PATTERNS: Tuple[str, ...] = ("(?:唱|来|放|点)一?(?:首|个)",)
 
 # 随机点歌的说法（用户 2026-11-20 指定，暂不支持按标签筛）
-DEFAULT_RANDOM_PATTERNS: Tuple[str, ...] = ("(?:随机|随便|任意)(?:来|放)?(?:一)?(?:首|个)",)
+DEFAULT_RANDOM_PATTERNS: Tuple[str, ...] = ("(?:随机|随便|任意)(?:唱|来|放)?(?:一)?(?:首|个)",)
 
 # 注入提示的固定前缀：下一轮 planner 请求时按它把上一轮留下的提示清掉
 HINT_MARK = "【点歌提示】"

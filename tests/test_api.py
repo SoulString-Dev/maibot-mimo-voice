@@ -24,7 +24,7 @@ def wav_bytes(seconds: float = 1.0, rate: int = 24000) -> bytes:
 def make_ready(module, *, auth_off: bool = True, **overrides):
     """默认关掉口令校验：这些用例测的是长度/限流/发送，不是认证。"""
     if auth_off and "api" not in overrides:
-        overrides["api"] = {"auth_mode": "off"}
+        overrides["api"] = {"auth_enabled": False}
     plugin, config, logger = make_plugin(module, **overrides)
     return plugin, config, logger
 
@@ -60,7 +60,7 @@ def test_api(module) -> int:
     stub_synthesis(long_plugin, wav_bytes())
     check.check("超长被拒", "太长" in call(long_plugin, text="字" * 21)["error"])
 
-    rate, _config, _logger = make_ready(module, api={"rate_limit_seconds": 30.0, "auth_mode": "off"})
+    rate, _config, _logger = make_ready(module, api={"rate_limit_seconds": 30.0, "auth_enabled": False})
     stub_synthesis(rate, wav_bytes())
     rate.__dict__["_api_last_call"] = time.monotonic()
     check.check("限流生效", not call(rate, text="你好")["success"])
@@ -116,7 +116,7 @@ def test_api(module) -> int:
     declared, _config, _logger = make_ready(module, api={"token": "fixed-token"})
     check.equal("配置的口令优先", declared.api_token(), "fixed-token")
 
-    opened, _config, _logger = make_ready(module, api={"auth_mode": "off"})
+    opened, _config, _logger = make_ready(module, api={"auth_enabled": False})
     stub_synthesis(opened, wav_bytes())
     check.equal("off 时不生成口令", opened.api_token(), "")
     check.check("off 时不带口令也放行", call(opened, text="你好")["success"])
@@ -128,7 +128,7 @@ def test_api(module) -> int:
             mention_enabled=True, mention_probability=0.6, emotion_enabled=True, emotion_step=0.04,
             emotion_cap=0.2, trigger_enabled=False, trigger_ttl=90.0, trigger_rules=(),
             trigger_active=False, session_on=True, session_label="私聊", api_enabled=True,
-            api_auth="token", api_token="abc123",
+            api_auth_enabled=True, api_token="abc123",
         )
     )
     check.check("status 显示口令", "abc123" in status_text)
@@ -139,7 +139,7 @@ def test_api(module) -> int:
             mention_enabled=True, mention_probability=0.6, emotion_enabled=True, emotion_step=0.04,
             emotion_cap=0.2, trigger_enabled=False, trigger_ttl=90.0, trigger_rules=(),
             trigger_active=False, session_on=True, session_label="私聊", api_enabled=True,
-            api_auth="关闭", api_token="",
+            api_auth_enabled=False, api_token="",
         )
     )
     check.check("status 标明认证关闭", "认证=关闭" in off_text)

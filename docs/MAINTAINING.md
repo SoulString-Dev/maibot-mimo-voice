@@ -2,7 +2,7 @@
 
 > 写给以后还想继续把它做得更好的自己。商店最新可装 **0.6.0**（11-18 13:16 发版，tag/Release `6606dce`，Release id `449554364`；11-19 00:39 自动收录，审核单 [#1724](https://github.com/Mai-with-u/plugin-repo/issues/1724)，`decision=pass`、`risks=[]`）；上一版 0.5.6 = `accced2`（11-11 07:13 收录 [#1584](https://github.com/Mai-with-u/plugin-repo/issues/1584)）、0.5.5 = `f519fa0`（11-10 01:33 收录 #1544）、0.5.4 = `0ab88e2`（11-08 05:46 收录 #1496）。
 >
-> **0.8.0 状态（2026-12-07 开发完成、待发版）**：`api.token` 留空改为自动生成 32 字符随机口令并写入插件数据目录 `api-token.txt`（重启沿用、不轮换；换口令 = 删文件后重启），新增 `api.auth_mode`（口令/关闭，关闭时完全不校验、启动告警一次；旧写法 `token`/`off` 仍能读），`/voice status` 仅管理员私聊明文显示口令；配置页 12 段 77 字段与 `[[scheduled.entries]]` / `[[triggers.rules]]` 子字段全部补中文 label，**下拉选项值也全部改中文**（进入/模型/语音优先/全量语音、全部/白名单/黑名单、截断/保留文字、原样/只删口癖/全部删除、口令/关闭、固定文本），旧英文值由 `field_validator(mode="before")` 自动换算、老配置无需手改；新增 schema 全覆盖单测（漏写 label 直接测试失败）。改 schema 后必须重启容器才会重新拉字段名。15 文件 660 断言全绿。
+> **0.8.0 状态（2026-12-07 开发完成、待发版）**：`api.token` 留空改为自动生成 32 字符随机口令并写入插件数据目录 `api-token.txt`（重启沿用、不轮换；换口令 = 删文件后重启），新增 `api.auth_enabled` 口令校验开关（默认开；关掉时完全不校验、启动告警一次；开发期的 `auth_mode` 写法仍兼容），`/voice status` 仅管理员私聊明文显示口令；配置页 12 段 77 字段与 `[[scheduled.entries]]` / `[[triggers.rules]]` 子字段全部中文 label，**所有下拉选项值也全中文**（触发模式 / 超长处理 / 英文策略 / 放行方式 / 内容类型；旧英文值由 `field_validator(mode="before")` 换算）；关键字段说明重写；随机点歌默认正则补「唱」；15 文件 664 断言全绿。
 > **0.7.0 状态（2026-12-04 已发版）**：tag `v0.7.0` → `1ae3e75`、Release id `468898286`（12-04 16:52，`target_commitish` 对齐同一提交）；唱歌点播 + 意图层 + 定向/随机发歌 + P0/P1/P2 加固已写完并在 NAS 私聊/群聊真机验证，15 个文件 636 条断言全绿（0.8.0 起 660）；NAS 插件目录已铺开发版（`plugin.py` sha256 与本地一致），线上 `[songs] enabled=true`、曲库 3 首，`config.toml` 已按 0.7.0 新键重写（旧 `trigger_words` 删除，补 `max_total_mb` / `lookup_file_url` / `intent_patterns` / `intent_names` / `require_mention`）。**12-04 用户验收后打 tag 并发 Release**；商店收录等 plugin-repo cron。
 >
 > 0.6.0 内容：语音 + 文字并存（`delivery.keep_text`，默认关）、内建定时语音（`[scheduled]`，默认关）、对外 API `voice_say`（`api.token` 共享口令 + 全局限流）、单测接入 CI；设计见 `docs/superpowers/specs/2026-11-11-voice-0.6.0-design.md`，计划见 `docs/superpowers/plans/2026-11-11-voice-0.6.0.md`；11 个文件 369 条断言全绿。11-16/11-17 两处线上修正：并存改成文字、语音各一条（混合数组部分适配器只落地语音段）；插件自己发出的文字按 `(会话, 文本)` 记 10 秒标记、不再被转成语音（此前 `keep_text` 会连出 2–3 条语音、`/voice say` 回执也会被读出来），`/voice test|say` 开 `keep_text` 时也带文字。
@@ -58,7 +58,7 @@ git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z   # 版本号必须与 _
 
 ### 0.8.0 新增项的审核口径
 
-- `api.auth_mode = "off"` 是显式降低安全性：只在用户主动选择时出现，默认 `token`，启动和高风险路径各告警一次；README 里写明「任何插件都能调用」。
+- `api.auth_enabled = false`（旧写法 `auth_mode = "off"` / 「关闭」）是显式降低安全性：默认开，只有用户主动关掉才完全不校验，启动时告警一次；README 「对外 API」一节写明宿主调用不传调用方身份、关掉后无法区分调用方。
 - 自动口令不写回 `config.toml`（避免配置热更新循环），存在插件数据目录 `api-token.txt`，只在 `/voice status`（管理员私聊）显示、日志不打印。
 - 配置页 label 只是展示文案，不改变字段名与 TOML 键；新增单测覆盖全部 77 个字段，审核时可直接看测试断言。
 - 字段说明（`description`）保持中文长句；`label` 是短名，两处都改会不一致，改动时以 `label` 为准。

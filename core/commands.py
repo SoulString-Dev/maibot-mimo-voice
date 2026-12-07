@@ -183,7 +183,7 @@ class StatusSnapshot:
     synth_failures: Sequence[Tuple[str, int]] = field(default_factory=tuple)
     durations: Sequence[float] = field(default_factory=tuple)
     api_enabled: bool = False
-    api_auth: str = "token"
+    api_auth_enabled: bool = True
     api_token: str = ""
 
 
@@ -221,7 +221,7 @@ def render_status(snapshot: StatusSnapshot) -> str:
         f"超时 {snapshot.timeout:.0f}s · 并发 {snapshot.max_concurrent} · 一条语音只发一次请求",
     ]
     if snapshot.api_enabled:
-        if snapshot.api_auth == "关闭":
+        if not snapshot.api_auth_enabled:
             lines.append("语音 API 已开启 · 认证=关闭（不校验口令）")
         elif snapshot.api_token:
             lines.append(f"语音 API 已开启 · 口令 {snapshot.api_token}")

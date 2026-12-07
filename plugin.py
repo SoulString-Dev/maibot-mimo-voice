@@ -423,7 +423,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
     def api_token(self) -> str:
         """当前生效的访问口令（0.8.0）：配置优先，留空则读取或生成并持久化一个随机口令。"""
         api = self.config.api
-        if api.auth_mode == "关闭":
+        if not api.auth_enabled:
             return ""
         configured = (api.token or "").strip()
         if configured:
@@ -443,12 +443,12 @@ class MiMoVoicePlugin(MaiBotPlugin):
         return token
 
     def _prepare_api_auth(self) -> None:
-        """启动/热更新时确认认证方式，并提前生成口令（日志只提示查看方式，不打印明文）。"""
+        """启动/热更新时确认口令校验开关，并提前生成口令（日志只提示查看方式，不打印明文）。"""
         api = self.config.api
         if not api.enabled:
             return
-        if api.auth_mode == "关闭":
-            self.ctx.logger.warning("api.auth_mode=off：voice_say 不校验口令，任何插件都能调用")
+        if not api.auth_enabled:
+            self.ctx.logger.warning("api.auth_enabled=false：voice_say 不校验口令，任何插件都能调用")
             return
         self.api_token()
 
@@ -3528,7 +3528,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         api = self.config.api
         if not api.enabled:
             return {"success": False, "error": "语音 API 已关闭"}
-        if api.auth_mode != "关闭":
+        if api.auth_enabled:
             expected = self.api_token()
             if expected and str(token or "") != expected:
                 return {"success": False, "error": "token 不正确"}
@@ -3627,7 +3627,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             ),
             durations=tuple(self._recent_durations),
             api_enabled=bool(self.config.api.enabled),
-            api_auth=str(self.config.api.auth_mode),
+            api_auth_enabled=bool(self.config.api.auth_enabled),
             api_token=self.api_token(),
         )
 

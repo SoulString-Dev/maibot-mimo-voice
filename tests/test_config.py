@@ -225,7 +225,7 @@ missing_items = [
     if not CJK.search(field_label(model, name))
 ]
 checker.equal("列表项子字段 label 全中文", missing_items, [])
-checker.equal("认证方式默认口令", config.api.auth_mode, "口令")
+checker.check("口令校验默认开", config.api.auth_enabled is True)
 
 # ---------------------------------------------------------------- 选项兼容（0.8.0）
 compat = cfg.MiMoVoiceConfig(
@@ -241,10 +241,13 @@ checker.equal("旧英文超长处理换算", compat.trigger.overflow_policy, "�
 checker.equal("旧英文英文策略换算", compat.trigger.english_policy, "原样")
 checker.equal("旧英文群放行换算", compat.filters.group_mode, "白名单")
 checker.equal("旧英文私聊放行换算", compat.filters.private_mode, "黑名单")
-checker.equal("旧英文认证方式换算", compat.api.auth_mode, "关闭")
+checker.check("旧英文 auth_mode=off 换算成关闭校验", compat.api.auth_enabled is False)
+checker.check("旧英文 auth_mode=token 换算成开启校验", cfg.MiMoVoiceConfig(api={"auth_mode": "token"}).api.auth_enabled is True)
+checker.check("口令校验可以直接写开关", cfg.MiMoVoiceConfig(api={"auth_enabled": False}).api.auth_enabled is False)
+checker.check("开关与旧写法同时出现时以开关为准", cfg.MiMoVoiceConfig(api={"auth_enabled": True, "auth_mode": "off"}).api.auth_enabled is True)
 checker.equal("旧 text 内容类型换算", compat.scheduled.entries[0].content, "固定文本")
 cn = cfg.MiMoVoiceConfig(trigger={"mode": "全量语音"}, api={"auth_mode": "口令"})
-checker.equal("中文写法原样接受", (cn.trigger.mode, cn.api.auth_mode), ("全量语音", "口令"))
+checker.equal("中文写法原样接受", (cn.trigger.mode, cn.api.auth_enabled), ("全量语音", True))
 compat.filters.group_mode = "whitelist"
 checker.equal("热更新赋值也换算", compat.filters.group_mode, "白名单")
 try:
