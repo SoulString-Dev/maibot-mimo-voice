@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -178,5 +179,52 @@ checker.check("模板键集合包含模型全部字段", set(template.keys()) ==
     "plugin", "general", "trigger", "filters", "voice", "mimo", "delivery", "commands", "triggers",
     "api", "scheduled", "songs"
 }, f"{sorted(template.keys())}")
+
+# ---------------------------------------------------------------- 配置页文案（0.8.0）
+CJK = re.compile(r"[\u4e00-\u9fff]")
+section_models = [
+    getattr(cfg, name)
+    for name in (
+        "PluginSectionConfig",
+        "GeneralConfig",
+        "TriggerConfig",
+        "TriggerWordsConfig",
+        "FilterConfig",
+        "CommandsConfig",
+        "ApiConfig",
+        "ScheduledConfig",
+        "VoiceConfig",
+        "MiMoConfig",
+        "DeliveryConfig",
+        "SongsConfig",
+    )
+]
+
+
+def field_label(model, field_name: str) -> str:
+    field = model.model_fields[field_name]
+    extra = field.json_schema_extra
+    if not isinstance(extra, dict):
+        return ""
+    return str(extra.get("label") or "")
+
+
+missing_sections = [model.__name__ for model in section_models if not CJK.search(str(getattr(model, "__ui_label__", "")))]
+checker.equal("配置页小节标题全中文", missing_sections, [])
+missing_fields = [
+    f"{model.__name__}.{name}"
+    for model in section_models
+    for name in model.model_fields
+    if not CJK.search(field_label(model, name))
+]
+checker.equal("配置页字段 label 全中文", missing_fields, [])
+missing_items = [
+    f"{model.__name__}.{name}"
+    for model in (cfg.TriggerWordRule, cfg.ScheduleEntry)
+    for name in model.model_fields
+    if not CJK.search(field_label(model, name))
+]
+checker.equal("列表项子字段 label 全中文", missing_items, [])
+checker.equal("认证方式默认 token", config.api.auth_mode, "token")
 
 sys.exit(checker.report())

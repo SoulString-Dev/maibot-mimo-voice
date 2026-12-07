@@ -8,7 +8,7 @@ import io
 import time
 import wave
 
-from __bootstrap import Checker, load_plugin, make_plugin
+from __bootstrap import Checker, FakeCtx, FakeLogger, load_plugin, make_plugin, temp_dir
 
 
 def wav_bytes(seconds: float = 1.0, rate: int = 24000) -> bytes:
@@ -21,7 +21,10 @@ def wav_bytes(seconds: float = 1.0, rate: int = 24000) -> bytes:
     return buffer.getvalue()
 
 
-def make_ready(module, **overrides):
+def make_ready(module, *, auth_off: bool = True, **overrides):
+    """默认关掉口令校验：这些用例测的是长度/限流/发送，不是认证。"""
+    if auth_off and "api" not in overrides:
+        overrides["api"] = {"auth_mode": "off"}
     plugin, config, logger = make_plugin(module, **overrides)
     return plugin, config, logger
 
@@ -57,7 +60,7 @@ def test_api(module) -> int:
     stub_synthesis(long_plugin, wav_bytes())
     check.check("超长被拒", "太长" in call(long_plugin, text="字" * 21)["error"])
 
-    rate, _config, _logger = make_ready(module, api={"rate_limit_seconds": 30.0})
+    rate, _config, _logger = make_ready(module, api={"rate_limit_seconds": 30.0, "auth_mode": "off"})
     stub_synthesis(rate, wav_bytes())
     rate.__dict__["_api_last_call"] = time.monotonic()
     check.check("限流生效", not call(rate, text="你好")["success"])
@@ -95,6 +98,51 @@ def test_api(module) -> int:
 
     failing.__dict__["_synthesize_guarded"] = boom
     check.check("异常转成失败结果", "上游炸了" in call(failing, text="你好")["error"])
+    # ---------------------------------------------------------- 随机口令（0.8.0）
+    with temp_dir() as root:
+        auto, _config, _logger = make_ready(module, auth_off=False)
+        auto.__dict__["_ctx"] = FakeCtx(FakeLogger(), data_dir=root)
+        stub_synthesis(auto, wav_bytes())
+        generated = auto.api_token()
+        check.equal("自动口令长度", len(generated) >= 20, True)
+        check.equal("自动口令已落盘", (root / "api-token.txt").read_text(encoding="utf-8").strip(), generated)
+        check.check("不带口令被拒", "token" in call(auto, text="你好")["error"])
+        check.check("带上自动口令放行", call(auto, text="你好", token=generated)["success"])
+
+        again, _config, _logger = make_ready(module, auth_off=False)
+        again.__dict__["_ctx"] = FakeCtx(FakeLogger(), data_dir=root)
+        check.equal("重启沿用同一口令", again.api_token(), generated)
+
+    declared, _config, _logger = make_ready(module, api={"token": "fixed-token"})
+    check.equal("配置的口令优先", declared.api_token(), "fixed-token")
+
+    opened, _config, _logger = make_ready(module, api={"auth_mode": "off"})
+    stub_synthesis(opened, wav_bytes())
+    check.equal("off 时不生成口令", opened.api_token(), "")
+    check.check("off 时不带口令也放行", call(opened, text="你好")["success"])
+
+    status_text = module._commands.render_status(
+        module._commands.StatusSnapshot(
+            version="0.8.0", preset="理塘王", reference="r.wav", mode="random_llm", probability=0.15,
+            short_reply_max_chars=60, english_policy="strip_tics", timeout=25.0, max_concurrent=1,
+            mention_enabled=True, mention_probability=0.6, emotion_enabled=True, emotion_step=0.04,
+            emotion_cap=0.2, trigger_enabled=False, trigger_ttl=90.0, trigger_rules=(),
+            trigger_active=False, session_on=True, session_label="私聊", api_enabled=True,
+            api_auth="token", api_token="abc123",
+        )
+    )
+    check.check("status 显示口令", "abc123" in status_text)
+    off_text = module._commands.render_status(
+        module._commands.StatusSnapshot(
+            version="0.8.0", preset="理塘王", reference="r.wav", mode="random_llm", probability=0.15,
+            short_reply_max_chars=60, english_policy="strip_tics", timeout=25.0, max_concurrent=1,
+            mention_enabled=True, mention_probability=0.6, emotion_enabled=True, emotion_step=0.04,
+            emotion_cap=0.2, trigger_enabled=False, trigger_ttl=90.0, trigger_rules=(),
+            trigger_active=False, session_on=True, session_label="私聊", api_enabled=True,
+            api_auth="off", api_token="",
+        )
+    )
+    check.check("status 标明认证关闭", "认证=off" in off_text)
     return check.report()
 
 

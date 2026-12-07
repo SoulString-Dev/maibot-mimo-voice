@@ -14,6 +14,8 @@
 - 可选「语音 + 文字并存」：回复拆成文字 + 语音两条消息（默认关，只发语音）。
 - 内建定时语音：到点主动往指定群 / QQ 发一条语音（默认关）。
 - 对外 API `voice_say`：其他插件或脚本可以直接要一段语音，也可指定会话发送。
+- 对外 API 默认自带随机口令：`api.token` 留空就自动生成并持久化，私聊 `/voice status` 可查；也可用 `api.auth_mode = "off"` 关掉校验。
+- 配置页全中文：12 个小节、77 个字段（含定时条目、触发词等列表项的子字段）都写了中文标签与说明。
 - 本地曲库点歌：管理员把 mp3/wav/flac 入库存成「歌名」，群里或私聊 `/voice sing 歌名` 直接发语音条。
 - 合成前清洗文本（表情、引号、波浪号、省略号、重复标点），并用风格指令压住音色漂移；英文默认只删 `ww` / `emmm` 这类复读口癖，`LLM`、`token`、`cos` 等真词原样朗读。
 
@@ -225,11 +227,11 @@ text = "早上好，今天也要加油呀"
 | `text` | 要朗读的文本（必填，受 `general.max_text_length` 限制） |
 | `stream_id` | 给了就发送到该会话；不给只返回音频 |
 | `return_audio` | 指定 `stream_id` 时，是否同时在结果里返回 base64 音频 |
-| `token` | 配了 `api.token` 时必须原样传入 |
+| `token` | 必须原样传入当前口令（留空时自动生成，见下）；`api.auth_mode = "off"` 时不需要 |
 
 返回 `{"success": true, "seconds": 3.2, "audio_base64": "..."}`（发送成功且未要音频时不含 `audio_base64`）；失败返回 `{"success": false, "error": "..."}`。
 
-宿主调用 API 时**不会带上调用方身份**，所以这里用 `api.token` 做可选的共享口令，而不是按插件 id 白名单。默认 `api.enabled = true`、`token` 为空（本机内网使用；要防误调就设一个随机串）。全局限流 `api.rate_limit_seconds` 默认 5 秒。
+宿主调用 API 时**不会带上调用方身份**，所以这里用共享口令而不是按插件 id 白名单。默认 `api.enabled = true`、`api.auth_mode = "token"`、`token` 留空：插件首次启动会自动生成一个随机口令，写进插件数据目录的 `api-token.txt`，重启沿用；私聊 `/voice status` 可以看到它的明文，调用方把同一个值放进 `token` 参数即可。想固定口令就直接填 `token`；确实不需要校验（仅限完全可信的本机环境）就把 `api.auth_mode` 改成 `"off"`。全局限流 `api.rate_limit_seconds` 默认 5 秒。
 
 ## 唱歌点播（0.7.0）
 
@@ -337,7 +339,7 @@ private_mode = "all"
 下载前还会校验域名与内网地址（见上文「松」与安全说明）。不开启唱歌点播（`songs.enabled = false`，默认）
 时这些 API 一次都不会被调用。
 
-## 配置说明（共 76 项，日常只需动前 12 项）
+## 配置说明（共 77 项，日常只需动前 12 项）
 
 ### 基础
 
@@ -394,7 +396,8 @@ private_mode = "all"
 | `triggers.rules` | 一条：`用语音` / `任意` | 触发词规则：`word` + `mode`（任意 / 头 / 尾） |
 | `delivery.text_first` | `true` | 并存时文字先发还是语音先发 |
 | `api.enabled` | `true` | 是否开放 `voice_say` 给其他插件 |
-| `api.token` | 空 | 调用方需原样传入的共享口令；留空不校验 |
+| `api.auth_mode` | `token` | `token` = 校验访问口令；`off` = 不校验（任何插件都能调用，慎用） |
+| `api.token` | 空 | 访问口令；留空自动生成并存入 `api-token.txt`（重启沿用），私聊 `/voice status` 查看 |
 | `api.rate_limit_seconds` | `5.0` | 全局调用间隔（秒），0 = 不限 |
 | `scheduled.enabled` | `false` | 是否启用内建定时语音 |
 | `scheduled.entries` | `[]` | 定时条目（time / days / target / text / content，最多 20 条） |
@@ -407,7 +410,7 @@ private_mode = "all"
 
 ## 线上表现
 
-参考与超时策略几经调整，完整的按天数据与归因在 [`docs/maintenance.md`](docs/maintenance.md)。当前状态（2026-11-07）：
+参考与超时策略几经调整，维护与发版口径见 [`docs/MAINTAINING.md`](docs/MAINTAINING.md)（按天的完整观测数据在维护者的本地工作区文档里，不随插件发布）。当前状态（2026-11-07）：
 
 - 语音占 bot 消息的比例：默认抽签 15% 时约 **13–14%**；开启点名 / 情绪加权后约 **20–27%**（健康时段实测 21.0%、27 条/132 条）。
 - 触发来源（11-05 → 11-07 共 73 条）：`random` 39 / `mention` 21 / `emotion` 13（12 条「感叹」+ 1 条「拟声」）；情绪判定原先跑在清洗之后，「问句 / 波浪号 / 省略号 / emoji」四类永远命不中，11-07 已改为看原始回复。
@@ -431,7 +434,7 @@ private_mode = "all"
 │   ├── song_library.py          # 曲库：songs.json 读写 / 匹配 / 别名与标签
 │   ├── song_media.py            # 音频探测（mp3 / wav / flac 时长）与 wav 降采样
 │   └── pending.py               # 临时池：入站音频旁路落盘、认领与过期清理
-├── tests/                       # 636 条断言，不依赖 pytest
+├── tests/                       # 650 条断言，不依赖 pytest
 ├── config.example.toml
 ├── _manifest.json
 ├── assets/icon.svg              # 商店图标
@@ -493,6 +496,12 @@ private_mode = "all"
 
 ## 更新日志
 
+### 0.8.0
+
+- **API 口令默认化**：`api.token` 留空不再等于「不校验」，而是自动生成一个 32 字符随机口令并写入插件数据目录 `api-token.txt`，重启沿用、不轮换；`/voice status`（仅管理员私聊）明文显示当前口令。新增 `api.auth_mode`（`token` / `off`），选 `off` 时完全关闭校验并在日志里告警一次。**不兼容变更**：依赖「留空即免口令」的调用方升级后需要带上前缀口令，或把 `auth_mode` 改成 `off`。
+- **配置页全面汉化**：12 个小节的所有字段都补了 `json_schema_extra.label`（此前回退显示英文字段名），定时条目、触发词规则这类列表项的子字段也一并补上；新增单测扫描 schema，以后加字段漏写中文标签会直接失败。
+- 测试从 636 条增至 650 条；`config.example.toml` 新增 `api.auth_mode`（模型字段 76 → 77 项）。
+
 ### 0.7.0
 
 - **唱歌点播**（`[songs]`，默认关）：管理员发音频后 `/voice sing add <歌名>` 入库；所有人 `/voice sing list` 看清单、`/voice sing <歌名/别名/标签>` 点播、`random` 随机一首（避开最近 3 首）。管理员还能 `/voice sing send <目标> <歌名>` 把歌直接发到指定群/QQ。最多 50 首、单首 5 分钟、单文件 20 MB，mp3/wav/flac 直发。另有意图层：群里被 @ 后说「唱一首雨爱」或「随机来一首」，插件把候选/随机提示交给模型，模型调用 `mimo_voice_play_song` / `mimo_voice_play_random` 就直接发语音条。
@@ -543,7 +552,7 @@ python -c "import tomllib; tomllib.load(open('config.example.toml','rb'))"
 pip install -r requirements-dev.txt
 ruff check .
 mypy plugin.py core   # 需先装 maibot-plugin-sdk，否则基类被当作 Any，会漏掉 self.config 的类型问题
-python tests/run_all.py     # 十五组共 636 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
+python tests/run_all.py     # 十五组共 650 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
 ```
 
 Windows 上等价的一条命令：`pwsh -File tools/run_checks.ps1`（已处理控制台编码与临时目录的差异）。

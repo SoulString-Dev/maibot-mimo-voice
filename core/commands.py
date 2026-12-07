@@ -182,6 +182,9 @@ class StatusSnapshot:
     synth_failed: int = 0
     synth_failures: Sequence[Tuple[str, int]] = field(default_factory=tuple)
     durations: Sequence[float] = field(default_factory=tuple)
+    api_enabled: bool = False
+    api_auth: str = "token"
+    api_token: str = ""
 
 
 def _percentile(samples: Sequence[float], ratio: float) -> Optional[float]:
@@ -217,6 +220,11 @@ def render_status(snapshot: StatusSnapshot) -> str:
         + (f"（{len(snapshot.trigger_rules)} 条）" if snapshot.trigger_rules else "（未配置）"),
         f"超时 {snapshot.timeout:.0f}s · 并发 {snapshot.max_concurrent} · 一条语音只发一次请求",
     ]
+    if snapshot.api_enabled:
+        if snapshot.api_auth == "off":
+            lines.append("语音 API 已开启 · 认证=off（不校验口令）")
+        elif snapshot.api_token:
+            lines.append(f"语音 API 已开启 · 口令 {snapshot.api_token}")
 
     stats = f"本会话{'已开启' if snapshot.session_on else '已关闭'}（{snapshot.session_label}）"
     stats += f" · 进程内合成 {snapshot.synth_ok} 次"

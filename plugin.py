@@ -22,6 +22,7 @@ import io
 import json
 import math
 import random
+import secrets
 import shutil
 import socket
 import subprocess
@@ -229,6 +230,8 @@ class MiMoVoicePlugin(MaiBotPlugin):
         self._housekeeping_task: Optional[asyncio.Task] = None
         # 「点名」识别的称呼集合（bot 昵称 + alias_names + 配置里的 intent_names）
         self._mention_names: List[str] = []
+        # 对外 API 口令（0.8.0）：token 留空时自动生成并持久化，进程内缓存
+        self._api_token_cache: str = ""
 
     # ------------------------------------------------------------------ 生命周期
 
@@ -240,6 +243,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         if not self.config.mimo.api_key.strip():
             self.ctx.logger.warning("MiMo 语音插件未配置 api_key，所有回复将保持文字")
         self._check_admin_entries()
+        self._prepare_api_auth()
         data_dir = self._data_dir()
         if data_dir is not None:
             try:
@@ -358,6 +362,8 @@ class MiMoVoicePlugin(MaiBotPlugin):
         self._warned.clear()
         self._synthesis_slots = asyncio.Semaphore(max(1, int(self.config.mimo.max_concurrent)))
         self.ctx.logger.info("MiMo 语音插件配置已热更新")
+        self._api_token_cache = ""
+        self._prepare_api_auth()
         self._flush_config_warnings()
         self._start_scheduler()
 
@@ -381,6 +387,70 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return Path(raw).expanduser().resolve()
         except (OSError, ValueError):
             return None
+
+    def _api_token_path(self) -> Optional[Path]:
+        """口令文件位置：优先插件数据目录，其次运行时目录；都没有就只放内存。"""
+        data_dir = self._data_dir()
+        if data_dir is not None:
+            return data_dir / "api-token.txt"
+        runtime = getattr(getattr(self.ctx, "paths", None), "runtime_dir", None)
+        if not runtime:
+            return None
+        try:
+            return Path(runtime).expanduser().resolve() / "api-token.txt"
+        except (OSError, ValueError):
+            return None
+
+    def _read_api_token(self) -> str:
+        path = self._api_token_path()
+        if path is None:
+            return ""
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _write_api_token(self, token: str) -> None:
+        path = self._api_token_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(token + "\n", encoding="utf-8")
+        except OSError as exc:
+            self.ctx.logger.warning("无法把 API 口令写入 %s：%s", path, exc)
+
+    def api_token(self) -> str:
+        """当前生效的访问口令（0.8.0）：配置优先，留空则读取或生成并持久化一个随机口令。"""
+        api = self.config.api
+        if api.auth_mode == "off":
+            return ""
+        configured = (api.token or "").strip()
+        if configured:
+            return configured
+        if self._api_token_cache:
+            return self._api_token_cache
+        token = self._read_api_token()
+        if not token:
+            token = secrets.token_urlsafe(24)
+            self._write_api_token(token)
+            path = self._api_token_path()
+            self.ctx.logger.warning(
+                "api.token 留空，已生成随机口令%s；私聊 /voice status 查看",
+                f"并写入 {path}" if path is not None else "（仅本次运行有效）",
+            )
+        self._api_token_cache = token
+        return token
+
+    def _prepare_api_auth(self) -> None:
+        """启动/热更新时确认认证方式，并提前生成口令（日志只提示查看方式，不打印明文）。"""
+        api = self.config.api
+        if not api.enabled:
+            return
+        if api.auth_mode == "off":
+            self.ctx.logger.warning("api.auth_mode=off：voice_say 不校验口令，任何插件都能调用")
+            return
+        self.api_token()
 
     def _user_roots(self) -> List[Path]:
         """用户素材的查找顺序：数据目录 references/ → 数据目录 → 插件目录（兼容旧布局）。"""
@@ -3458,9 +3528,10 @@ class MiMoVoicePlugin(MaiBotPlugin):
         api = self.config.api
         if not api.enabled:
             return {"success": False, "error": "语音 API 已关闭"}
-        expected = (api.token or "").strip()
-        if expected and str(token or "") != expected:
-            return {"success": False, "error": "token 不正确"}
+        if api.auth_mode != "off":
+            expected = self.api_token()
+            if expected and str(token or "") != expected:
+                return {"success": False, "error": "token 不正确"}
         raw = str(text or "").strip()
         if not raw:
             return {"success": False, "error": "text 不能为空"}
@@ -3555,6 +3626,9 @@ class MiMoVoicePlugin(MaiBotPlugin):
                 sorted(self._synth_failures.items(), key=lambda item: (-item[1], item[0]))
             ),
             durations=tuple(self._recent_durations),
+            api_enabled=bool(self.config.api.enabled),
+            api_auth=str(self.config.api.auth_mode),
+            api_token=self.api_token(),
         )
 
 
