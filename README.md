@@ -14,7 +14,7 @@
 - 可选「语音 + 文字并存」：回复拆成文字 + 语音两条消息（默认关，只发语音）。
 - 内建定时语音：到点主动往指定群 / QQ 发一条语音（默认关）。
 - 对外 API `voice_say`：其他插件或脚本可以直接要一段语音，也可指定会话发送。
-- 对外 API 默认自带随机口令：`api.token` 留空就自动生成并持久化，私聊 `/voice status` 可查；也可把 `api.auth_mode` 设为「关闭」来关掉校验。
+- 对外 API 默认自带随机口令：`api.token` 留空就自动生成并持久化，私聊 `/voice status` 可查；也可把 `api.auth_enabled` 关掉来跳过校验（默认开）。
 - 配置页全中文：12 个小节、77 个字段（含定时条目、触发词等列表项的子字段）都写了中文标签与说明。
 - 本地曲库点歌：管理员把 mp3/wav/flac 入库存成「歌名」，群里或私聊 `/voice sing 歌名` 直接发语音条。
 - 合成前清洗文本（表情、引号、波浪号、省略号、重复标点），并用风格指令压住音色漂移；英文默认只删 `ww` / `emmm` 这类复读口癖，`LLM`、`token`、`cos` 等真词原样朗读。
@@ -311,7 +311,7 @@ intent_patterns = ["(?:唱|来|放|点)一?(?:首|个)"]
 | `intent_candidates` | `5` | 最多给模型看几首候选 |
 | `random_patterns` | `["(?:随机|随便|任意)(?:唱|来|放)?(?:一)?(?:首|个)"]` | 随机点歌正则；命中后模型调用 `mimo_voice_play_random`，从曲库随机发一首（避开本会话最近 3 首） |
 
-注入只在命中后发生一次，同一会话 30 秒内不重复注入；上一轮注入的提示会在下一次 planner 请求前清掉。播放工具（`mimo_voice_play_song`）只在这一轮命中了意图时才暴露给模型——曲库为空、或没命中时都给模型看见，它会自己找机会放歌（线上确实发生过一次没点歌也播了）。
+注入只在命中后发生一次，同一会话 30 秒内不重复注入；上一轮注入的提示会在下一次 planner 请求前清掉。播放工具（`mimo_voice_play_song` / `mimo_voice_play_random`）只有在**这一轮命中了意图、且曲库非空**时才暴露给模型；没命中、曲库为空、或 `/voice sing` 没开时都藏起来——否则模型会自己找机会放歌（0.7.0 早期没这层门控，线上确实发生过一次没点歌也播了，`a4a50fa` 起修掉）。
 
 ## 群聊 / 私聊过滤
 
@@ -324,7 +324,7 @@ group_ids = ["123456789"]
 private_mode = "全部"
 ```
 
-`group_mode` 与 `private_mode` 都不是 `all` 时，插件会记录入站消息的群号 / 对方 QQ 号（`chat.receive.before_process`），出站时按名单判断；两者都是 `all` 时不记录，零额外开销。拿不到对方身份时（映射过期等）一律保持文字，不误放行。
+`group_mode` 与 `private_mode` 都不是「全部」时，插件会记录入站消息的群号 / 对方 QQ 号（`chat.receive.before_process`），出站时按名单判断；两者都是「全部」时不记录，零额外开销。（旧写法 `all` / `whitelist` / `blacklist` 仍兼容，加载时换算成中文。）拿不到对方身份时（映射过期等）一律保持文字，不误放行。
 
 ## 为什么需要 `api.call` 能力（商店审核说明）
 
@@ -365,7 +365,7 @@ private_mode = "全部"
 
 | 配置 | 默认 | 说明 |
 |---|---|---|
-| `plugin.config_version` | `0.6.0` | 配置版本号（内部使用，无需修改） |
+| `plugin.config_version` | `0.8.0` | 配置版本号（内部使用，无需修改） |
 | `mimo.api_base_url` | `https://api.xiaomimimo.com/v1` | 必须是 https 公网地址；写成内网/本机地址会回退官方地址并告警 |
 | `mimo.model` | `mimo-v2.5-tts-voiceclone` | 也可用 `mimo-v2.5-tts`（预置音色） |
 | `mimo.audio_format` | `mp3` | `mp3` / `wav`；开了任一音频后处理时自动改用 `wav`，此项实际被忽略 |
@@ -378,8 +378,8 @@ private_mode = "全部"
 | `voice.reference_strategy` | `single_file` | 需要 ffmpeg 的策略：`best_single` / `balanced` / `full_merge` |
 | `voice.auto_prepare_reference` | `true` | 参考 WAV 超过 5 秒或静音偏多时，自动按句拼接成 3–5 秒并缓存 |
 | `trigger.decision_ttl` | `10.0` | 判定有效期（秒） |
-| `trigger.overflow_policy` | `text` | 超长时：`text` 保留文字；`truncate` 截断后合成 |
-| `trigger.english_policy` | `strip_tics` | `keep` 原样念；`strip_tics` 只删复读口癖；`strip` 删所有拉丁串（会误伤真词） |
+| `trigger.overflow_policy` | 保留文字 | 超长时：保留文字（不合成） / 截断（截到上限再合成）；旧写法 `text` / `truncate` 仍兼容 |
+| `trigger.english_policy` | 只删口癖 | 原样念 / 只删口癖（默认，删 `ww`、`emmm` 这类）/ 全部删除（删所有拉丁串，会误伤 `LLM` 等真词）；旧写法 `keep` / `strip_tics` / `strip` 仍兼容 |
 | `trigger.random_requires_chinese` | `true` | 随机路径遇英文改发文字 |
 | `trigger.mention_priority` | `true` | 被 @ / 点名后抬高下一条回复的语音概率 |
 | `trigger.mention_probability` | `0.6` | 点名那一次的语音概率，与 `probability` 取较大值 |
@@ -428,10 +428,12 @@ private_mode = "全部"
 │   ├── text.py                  # 朗读清洗 / 英文口癖策略
 │   ├── audio.py                 # WAV 读写 / 频谱曲线 / 音色对齐 / 参考瘦身
 │   ├── trigger.py               # 点名窗口 / 情绪加分
+│   ├── triggers.py              # 触发词：词 + 位置（任意/头/尾）匹配与归一化
 │   ├── timeout.py               # 失败归类
 │   ├── schedule.py              # 定时表的时间 / 星期解析
 │   ├── commands.py              # /voice 解析与回执文案
 │   ├── song_library.py          # 曲库：songs.json 读写 / 匹配 / 别名与标签
+│   ├── song_intent.py           # 点歌意图：正则编译 / @ 与点名判断 / 候选提示
 │   ├── song_media.py            # 音频探测（mp3 / wav / flac 时长）与 wav 降采样
 │   └── pending.py               # 临时池：入站音频旁路落盘、认领与过期清理
 ├── tests/                       # 664 条断言，不依赖 pytest
@@ -470,7 +472,7 @@ private_mode = "全部"
 ## 已知限制
 
 - QQ 不支持「引用 + 语音」组合，转语音时会去掉引用段。
-- `random_requires_chinese` 只约束随机路径；模型主动请求的语音如果文本里有英文，仍会被逐字母念出来（此时可把 `english_policy` 设为 `strip`，代价是 `token`、`cos` 这类词也会被删）。
+- `random_requires_chinese` 只约束随机路径；模型主动请求的语音如果文本里有英文，仍会被逐字母念出来（此时可把 `english_policy` 设为「全部删除」，代价是 `token`、`cos` 这类词也会被删）。
 - `strip_tics` 的口癖白名单基于「整词重复辅音 / 元音 + 重复辅音≥3」的启发式，`yyds`、`awsl`、`nb` 这类网络缩写不会被删。
 - 上游延迟抖动大（不同时段 p50 3–5 秒、p95 8–48 秒），单次超时定在 25 秒：更长的等待只会牺牲吞吐，长尾那 6% 主动放弃。
 - 单路并发是有意为之：3 路并发会让单路延迟翻十倍。
@@ -564,10 +566,12 @@ CI（`.github/workflows/ci.yml`）在每次 push / PR 上跑同样三条命令�
 部署到运行中的麦麦（示例：NAS 上的容器）：
 
 ```bash
-tar czf /tmp/mv.tgz plugin.py core presets config.example.toml _manifest.json README.md CHANGELOG.md
-scp /tmp/mv.tgz user@nas:/tmp/
-ssh user@nas 'cd <插件目录> && tar xzf /tmp/mv.tgz && sudo chown -R 1000:1000 .'
+tar czf /tmp/mv.tgz --exclude='*/__pycache__' plugin.py core presets assets tools \
+    config.example.toml _manifest.json README.md CHANGELOG.md LICENSE
+cat /tmp/mv.tgz | ssh user@nas 'mkdir -p /tmp/mvnew && tar xzf - -C /tmp/mvnew && cp -a /tmp/mvnew/. <插件目录>/'
 ```
+
+Windows 自带的 `scp` 走 SFTP 协议，对着绿联 NAS 常报 `dest open ... No such file or directory`；改用上面的 `cat | ssh` 管道（或给 `scp` 加 `-O` 走旧协议）。目标目录若不是运行用户所有，`cp -a` 会保留属主，`__pycache__` 里的旧 `.pyc` 报 Permission denied 无碍——源码照常覆盖。
 
 插件目录里的文件被改动后，麦麦的文件监视会自动重载扩展插件；`plugin.py` 的语法错误会让**所有**扩展插件一起停摆，改完务必先本地 `py_compile`。
 
