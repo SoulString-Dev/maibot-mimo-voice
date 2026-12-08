@@ -76,12 +76,12 @@
 
 ### 试听
 
-用默认参数（`temperature 0.15`、默认风格指令、mp3）合成的两段样音，各约 3.8 秒；插件市场详情页可直接播放，GitHub 页面请点下面的链接：
+用默认参数（`temperature 0.15`、默认风格指令、mp3）合成的两段样音（理塘王约 6 秒、可爱少女约 3.7 秒）；插件市场详情页可直接播放，GitHub 页面请点下面的链接：
 
-**理塘王**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.1/samples/sample-litang.mp3"></audio>
+**理塘王**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.2/samples/sample-litang.mp3"></audio>
 [sample-litang.mp3](samples/sample-litang.mp3)
 
-**可爱少女**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.1/samples/sample-keai.mp3"></audio>
+**可爱少女**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.2/samples/sample-keai.mp3"></audio>
 [sample-keai.mp3](samples/sample-keai.mp3)
 
 四套内置参考都是**合成音色**（不是真人录音），随插件分发在 `presets/` 下，加载时按版本清单校验、跳过体检与自动瘦身。
@@ -509,6 +509,10 @@ private_mode = "全部"
 宿主机没有 `ffmpeg` 时，插件会在加载时退回 `single_file`，不会报错。
 
 ## 更新日志
+
+### 0.8.2
+
+- **重录两段试听样音**：理塘王换成「这是麦麦的语音回复，用的是理塘王音色，来听听效果。」——原版把「理塘王」按冒号断成三个字、还把 MiMo 读成「maimo」；可爱少女换成「你好，我是可爱少女。这是 MiMo 语音回复的预设音色。」。`samples/` 与 README 的试听地址同步到 `v0.8.2`，代码与配置未改。
 
 ### 0.8.1
 

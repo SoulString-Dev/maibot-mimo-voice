@@ -52,7 +52,7 @@ async def render(text: str, reference: Path, out: Path, *, api_key: str, base: s
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}", "api-key": api_key}
     endpoint = base.rstrip("/") if base.rstrip("/").endswith("/chat/completions") else f"{base.rstrip('/')}/chat/completions"
     async with (
-        aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session,
+        aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=180)) as session,
         session.post(endpoint, json=body, headers=headers) as response,
     ):
         text_body = await response.text()
