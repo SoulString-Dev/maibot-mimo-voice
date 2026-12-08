@@ -78,10 +78,10 @@
 
 用默认参数（`temperature 0.15`、默认风格指令、mp3）合成的两段样音（理塘王约 6 秒、可爱少女约 3.7 秒）；插件市场详情页可直接播放，GitHub 页面请点下面的链接：
 
-**理塘王**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.2/samples/sample-litang.mp3"></audio>
+**理塘王**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.1/samples/sample-litang.mp3"></audio>
 [sample-litang.mp3](samples/sample-litang.mp3)
 
-**可爱少女**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.2/samples/sample-keai.mp3"></audio>
+**可爱少女**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.1/samples/sample-keai.mp3"></audio>
 [sample-keai.mp3](samples/sample-keai.mp3)
 
 四套内置参考都是**合成音色**（不是真人录音），随插件分发在 `presets/` 下，加载时按版本清单校验、跳过体检与自动瘦身。
@@ -510,14 +510,10 @@ private_mode = "全部"
 
 ## 更新日志
 
-### 0.8.2
-
-- **重录两段试听样音**：理塘王换成「这是麦麦的语音回复，用的是理塘王音色，来听听效果。」——原版把「理塘王」按冒号断成三个字、还把 MiMo 读成「maimo」；可爱少女换成「你好，我是可爱少女。这是 MiMo 语音回复的预设音色。」。`samples/` 与 README 的试听地址同步到 `v0.8.2`，代码与配置未改。
-
 ### 0.8.1
 
 - **入库时告警「时长探测失败」**：mp3/wav/flac 的时长读不出来（文件损坏、非标准编码、只有 header）时，`/voice sing add` 仍会入库，但回执会显示「时长未知」并附一句告警，日志也记一条 warning——不再静默按 0:00 处理。
-- **商店页试听样音**：仓库新增 `samples/`（理塘王 / 可爱少女各一段，约 3.8 秒），README 与插件市场详情页可直接播放；生成脚本 `tools/render_sample.py` 随仓库发布。
+- **商店页试听样音**：理塘王「这是麦麦的语音回复，用的是理塘王音色，来听听效果。」（约 6 秒）/ 可爱少女「你好，我是可爱少女。这是 MiMo 语音回复的预设音色。」（约 3.7 秒）；README 与插件市场详情页可直接播放，生成脚本 `tools/render_sample.py` 随仓库发布。
 - 测试 664 → 670 条。
 
 ### 0.8.0

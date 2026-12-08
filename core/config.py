@@ -59,7 +59,7 @@ class PluginSectionConfig(PluginConfigBase):
 
     enabled: bool = Field(json_schema_extra={"label": "启用语音回复"}, default=True, description="是否启用语音回复")
     config_version: str = Field(
-        json_schema_extra={"label": "配置版本号"}, default="0.8.2", description="配置文件版本号（内部使用，无需修改）"
+        json_schema_extra={"label": "配置版本号"}, default="0.8.1", description="配置文件版本号（内部使用，无需修改）"
     )
 
 
