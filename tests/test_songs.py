@@ -165,6 +165,22 @@ with temp_dir() as root:
     songs, _warnings = lib.load_library(songs_path)
     checker.equal("删除后空库", len(songs), 0)
 
+# ---------------------------------------------------------------- 时长探测失败（0.8.1）
+with temp_dir() as root:
+    plugin, config, _logger = make(Path(root))
+    pool = pending_mod.PendingPool(Path(root) / "pending")
+    pool.put(b"garbage-not-a-real-mp3", suffix=".mp3", duration_s=0.0, session_id="s1", user_id="456")
+
+    reply = private(plugin, "/voice sing add 坏文件")
+    checker.check("探测失败仍入库", "已入库" in reply, reply)
+    checker.check("入库回执带告警", "时长探测失败" in reply and "300 秒上限" in reply, reply)
+    checker.check("回执写「时长未知」而不是 0:00", "时长未知" in reply, reply)
+    songs, _warnings = lib.load_library(Path(root) / "songs" / "songs.json")
+    checker.equal("曲库里有这首", [item.name for item in songs], ["坏文件"])
+    checker.equal("时长记为 0", songs[0].duration_s, 0.0)
+    warnings = [text for level, text in plugin.ctx.logger.records if level == "warning"]
+    checker.check("日志也告警", any("时长探测失败" in text for text in warnings), warnings[-2:])
+
 # ---------------------------------------------------------------- 权限与开关
 with temp_dir() as root:
     plugin, config, _logger = make(Path(root))

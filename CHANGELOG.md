@@ -3,6 +3,18 @@
 本文件是版本变更的**唯一事实源**：发版时先改这里，再把对应段落拷进 GitHub Release 说明。
 README 只保留最新一版的要点。
 
+## [0.8.1] - 2026-12-08
+
+### 新增
+
+- **商店页试听样音**：`samples/sample-litang.mp3` / `samples/sample-keai.mp3`（各约 3.8 秒，默认参数合成），README 用 `<audio>` 内嵌（插件市场详情页可直接播放；GitHub 页面给下载链接）。生成脚本 `tools/render_sample.py` 一并发布。
+- **入库时告警「时长探测失败」**：`/voice sing add|addforce` 遇到读不出时长的音频（损坏、非标准编码）时，回执显示「时长未知」+ 告警，日志记 warning；仍允许入库，播放按真实长度。
+
+### 修改
+
+- `plugin.config_version` 升到 0.8.1；`config.example.toml` 与 `_manifest.json` 同步。
+- 测试 15 个文件 670 → 670 条（`tests/test_songs.py` 新增 5 条：告警文案、时长未知、仍入库、时长记 0、日志 warning）。
+
 ## [0.8.0] - 2026-12-08
 
 ### 新增

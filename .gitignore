@@ -12,3 +12,6 @@ references/
 *.mp3
 !presets/
 !presets/reference-*.wav
+# 商店页试听样音（2026-12-08 生成，约 3.8 s）
+!samples/
+!samples/*.mp3

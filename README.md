@@ -74,6 +74,16 @@
 
 配置下拉里只有中文名。旧写法 `keai` / `cute` / `bingtang` / `jasmine` / `litang` / `custom` 还能读，读进来自动换成中文名。
 
+### 试听
+
+用默认参数（`temperature 0.15`、默认风格指令、mp3）合成的两段样音，各约 3.8 秒；插件市场详情页可直接播放，GitHub 页面请点下面的链接：
+
+**理塘王**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.1/samples/sample-litang.mp3"></audio>
+[sample-litang.mp3](samples/sample-litang.mp3)
+
+**可爱少女**：<audio controls preload="none" src="https://raw.githubusercontent.com/SoulString-Dev/maibot-mimo-voice/v0.8.1/samples/sample-keai.mp3"></audio>
+[sample-keai.mp3](samples/sample-keai.mp3)
+
 四套内置参考都是**合成音色**（不是真人录音），随插件分发在 `presets/` 下，加载时按版本清单校验、跳过体检与自动瘦身。
 生成方式：先用 MiMo 预置音色生成采样，再跑 `tools/build_reference.sh`（升调 1.12、`atempo` 1.08、裁首尾静音）。
 
@@ -436,10 +446,12 @@ private_mode = "全部"
 │   ├── song_intent.py           # 点歌意图：正则编译 / @ 与点名判断 / 候选提示
 │   ├── song_media.py            # 音频探测（mp3 / wav / flac 时长）与 wav 降采样
 │   └── pending.py               # 临时池：入站音频旁路落盘、认领与过期清理
-├── tests/                       # 664 条断言，不依赖 pytest
+├── tests/                       # 670 条断言，不依赖 pytest
 ├── config.example.toml
 ├── _manifest.json
 ├── assets/icon.svg              # 商店图标
+├── samples/                     # 商店页试听样音（理塘王 / 可爱少女，约 3.8 s）
+├── tools/                       # render_sample.py / build_reference.sh / run_checks.ps1
 ├── .github/workflows/ci.yml     # 每次 push 跑 ruff / mypy / 单测
 ├── presets/                     # 四套内置参考（随插件发布）
 │   ├── reference-bingtang.wav
@@ -498,13 +510,19 @@ private_mode = "全部"
 
 ## 更新日志
 
+### 0.8.1
+
+- **入库时告警「时长探测失败」**：mp3/wav/flac 的时长读不出来（文件损坏、非标准编码、只有 header）时，`/voice sing add` 仍会入库，但回执会显示「时长未知」并附一句告警，日志也记一条 warning——不再静默按 0:00 处理。
+- **商店页试听样音**：仓库新增 `samples/`（理塘王 / 可爱少女各一段，约 3.8 秒），README 与插件市场详情页可直接播放；生成脚本 `tools/render_sample.py` 随仓库发布。
+- 测试 664 → 670 条。
+
 ### 0.8.0
 
 - **API 口令默认化**：`api.token` 留空不再等于「不校验」，而是自动生成一个 32 字符随机口令并写入插件数据目录 `api-token.txt`，重启沿用、不轮换；`/voice status`（仅管理员私聊）明文显示当前口令。新增 `api.auth_enabled` 开关（默认开），关掉时完全关闭校验并在日志里告警一次。**不兼容变更**：依赖「留空即免口令」的调用方升级后需要带上前缀口令，或把 `api.auth_enabled` 关掉。
 - **配置页全面汉化**：12 个小节的所有字段都补了 `json_schema_extra.label`（此前回退显示英文字段名），定时条目、触发词规则这类列表项的子字段也一并补上；新增单测扫描 schema，以后加字段漏写中文标签会直接失败。
 - 配置项的下拉选项值全部改成中文（触发模式、超长处理、英文策略、放行方式、内容类型）；旧英文值在加载时自动换算，老 `config.toml` 不用手改，新保存的配置会写成中文值。
 - 随机点歌的默认正则补上「唱」：`(?:随机|随便|任意)(?:唱|来|放)?(?:一)?(?:首|个)`，「随机唱一首」也能命中（`songs.random_patterns` 可自行覆盖）。
-- 测试从 636 条增至 664 条；`config.example.toml` 新增 `api.auth_enabled`（模型字段 76 → 77 项）。
+- 测试从 636 条增至 670 条；`config.example.toml` 新增 `api.auth_enabled`（模型字段 76 → 77 项）。
 
 ### 0.7.0
 
@@ -556,7 +574,7 @@ python -c "import tomllib; tomllib.load(open('config.example.toml','rb'))"
 pip install -r requirements-dev.txt
 ruff check .
 mypy plugin.py core   # 需先装 maibot-plugin-sdk，否则基类被当作 Any，会漏掉 self.config 的类型问题
-python tests/run_all.py     # 十五组共 664 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
+python tests/run_all.py     # 十五组共 670 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
 ```
 
 Windows 上等价的一条命令：`pwsh -File tools/run_checks.ps1`（已处理控制台编码与临时目录的差异）。

@@ -2529,6 +2529,8 @@ class MiMoVoicePlugin(MaiBotPlugin):
         ext = item.ext or ".wav"
         file_name = f"{item.sha256[:16]}{ext}"
         duration = item.duration_s or float(await asyncio.to_thread(_song_media.probe_duration, audio, ext))
+        # 0 表示探测失败：允许入库，但回执里要明确告警（无法校验时长上限）
+        duration_unknown = duration <= 0.0
         if duration > float(config.max_duration_seconds) + 1.0:
             await self._command_reply(
                 stream_id,
@@ -2577,11 +2579,16 @@ class MiMoVoicePlugin(MaiBotPlugin):
         await asyncio.to_thread(pool.discard, item)
         self._remember_consumed(item)
         verb = "已替换" if previous is not None else "已入库"
-        await self._command_reply(
-            stream_id,
-            f"{verb}「{song.name}」（{_song_media.duration_label(song.duration_s)}，"
-            f"{_song_media.readable_size(len(audio))}）：/voice sing {song.name}",
-        )
+        length = _song_media.duration_label(song.duration_s) if song.duration_s > 0 else "时长未知"
+        reply = f"{verb}「{song.name}」（{length}，{_song_media.readable_size(len(audio))}）：/voice sing {song.name}"
+        if duration_unknown:
+            limit = int(float(config.max_duration_seconds))
+            reply += (
+                f"\n⚠️ 时长探测失败：无法确认是否在 {limit} 秒上限内，已先入库；"
+                "播放按文件真实长度，实际超长可能被 QQ 截断。换成 wav 或标准 mp3 后可校验。"
+            )
+            self.ctx.logger.warning("曲库时长探测失败：%s（%s），已入库但无法校验时长", clean, file_name)
+        await self._command_reply(stream_id, reply)
         self.ctx.logger.info("曲库新增：%s（%s，%s）", song.name, file_name, _song_media.readable_size(len(audio)))
 
     async def _sing_delete(self, stream_id: str, songs: List[Any], name: str) -> None:
