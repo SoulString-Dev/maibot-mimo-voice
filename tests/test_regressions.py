@@ -382,6 +382,19 @@ def test_media_url_bad_url() -> None:
     checker.equal("坏 URL 只跳过该链接", problem, "bad-url")
 
 
+def test_download_timeout_clamped_for_old_config() -> None:
+    # 1.0 把上限收到 25 秒；老配置里的 60 秒必须夹值 + 告警，而不是整份配置校验失败。
+    config_mod.drain_config_warnings()
+    cfg = config_mod.MiMoVoiceConfig(songs={"download_timeout_seconds": 60})
+    checker.equal("旧配置 60 秒夹到 25", float(cfg.songs.download_timeout_seconds), 25.0)
+    warnings = config_mod.drain_config_warnings()
+    checker.check(
+        "夹值有告警",
+        any("download_timeout" in item and "25" in item for item in warnings),
+        str(warnings),
+    )
+
+
 def main() -> int:
     test_song_library_rules()
     test_text_url()
@@ -404,6 +417,7 @@ def main() -> int:
     test_song_cache_copy_isolation()
     test_scheduler_reload_skips_catch_up()
     test_media_url_bad_url()
+    test_download_timeout_clamped_for_old_config()
     return checker.report()
 
 

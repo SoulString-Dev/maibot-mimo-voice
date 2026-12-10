@@ -149,7 +149,7 @@ python tests/run_all.py
 
 ### 6.1 复核结论
 
-- `python tests/run_all.py`：复核时 16 个文件 716 条全绿（补充修复后 729 条）；`ruff check .`、`mypy plugin.py core tests tools`（36 文件）均通过。
+- `python tests/run_all.py`：复核时 16 个文件 716 条全绿（本轮全部补充后 731 条）；`ruff check .`、`mypy plugin.py core tests tools`（36 文件）均通过。
 - 用 CI 会装的 **SDK 2.12.0**（本地开发装的是 2.22.1）重跑 tests 与 mypy：同样全绿。
 - 连 NAS 的 NapCat 实际查了 `get_group_msg_history`：消息带顶层 `user_id`、`sender.user_id`、`time`、`message` 段，`_pick_file_id` 的发送者过滤在当前适配器上成立。
 
@@ -164,11 +164,11 @@ python tests/run_all.py
 | 5 | `_sing_add` / `_sing_delete` / `_sing_set` 的 `songs` 参数已无用（函数内重新读盘） | `plugin.py`：去掉这三个包装方法的 `songs` 参数并更新调用点 |
 | 6 | 曲库缓存只做 `copy.copy`，别名/标签列表与缓存共享，调用方就地修改会污染缓存 | 新增 `_song_copy`：复制 `aliases` / `tags` 列表后再返回 |
 | 7 | 文档口径：CHANGELOG 写「不改变既有行为」但同节列了行为变化；40/24 字上限只在 CHANGELOG | CHANGELOG 改为「有少量用户可见行为变化（见修复）」；README 唱歌点播一节补「歌名 40 / 别名/标签 24」与精确匹配规则 |
-| 8 | `download_timeout_seconds` 允许配到 120s，可单独顶穿宿主 30s Hook 预算（排队计入预算后仍然名不副实） | `core/config.py` 把上限从 120 收到 **25**（`ge=3, le=25`，默认 20），说明与 `config.example.toml` 注释同步；`plugin.py` 的总超时已包住信号量排队 |
+| 8 | `download_timeout_seconds` 允许配到 120s，可单独顶穿宿主 30s Hook 预算（排队计入预算后仍然名不副实）；收紧上限又会让旧配置校验失败、插件不激活 | `core/config.py` 把上限从 120 收到 **25**（`ge=3, le=25`，默认 20），并加 `field_validator(mode="before")` 把旧配置里 >25 的值夹到 25 + `add_config_warning`，避免升级即停摆；`config.example.toml` 注释同步；`plugin.py` 的总超时已包住信号量排队 |
 
 ### 6.3 新增回归测试
 
-`tests/test_regressions.py` 33 → 46 条，新增：
+`tests/test_regressions.py` 33 → 48 条，新增：
 
 - `test_pick_file_id_sender_filter`：别人的同名文件不认领、`sender.user_id` 兜底、缺发送者信息不认领。
 - `test_api_token_non_ascii`：非 ASCII 口令可正常通过、错误口令仍返回 `auth_failed`。
@@ -177,6 +177,7 @@ python tests/run_all.py
 - `test_scheduler_reload_skips_catch_up`：`_scheduler_loop(catch_up=False)` 不补跑当前分钟。
 - `test_media_url_bad_url`：`http://[abc/x.mp3` 返回 `bad-url` 而不是中断整条收集。
 - `test_download_queue_counts_against_total_timeout`：信号量占满时排队时间计入 20s 总预算，超时后不再发起下载。
+- `test_download_timeout_clamped_for_old_config`：旧配置的 60 秒夹到 25 秒并产生告警（不再整份配置校验失败）。
 
 同时修正 `tests/test_songs.py` 的历史消息夹具，补上 NapCat 实际会带的 `user_id`（原先夹具缺这个字段，在新过滤逻辑下会被正确拒绝）。
 

@@ -671,6 +671,23 @@ class SongsConfig(PluginConfigBase):
         le=25.0,
         description="下载 QQ 文件链接的超时（秒，3–25）；排队与下载共用这一个预算，上限需低于宿主 30 秒的 Hook 预算",
     )
+
+    @field_validator("download_timeout_seconds", mode="before")
+    @classmethod
+    def _clamp_download_timeout(cls, value: object) -> object:
+        """上限收到 25 秒后，旧配置里更大的值夹到 25 并告警，而不是让整份配置校验失败。"""
+        try:
+            seconds = float(value) if isinstance(value, (int, float, str)) else None
+        except (TypeError, ValueError):
+            return value
+        if seconds is not None and seconds > 25.0:
+            add_config_warning(
+                "songs.download_timeout_seconds 上限为 25 秒（排队与下载共用，需低于宿主 30s Hook）；"
+                f"配置里的 {seconds:g} 秒已按 25 秒处理"
+            )
+            return 25.0
+        return value
+
     lookup_file_url: bool = Field(
         json_schema_extra={"label": "自动补文件链接"},
         default=True,
