@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .atomic import atomic_write_text
+
 # 入库只收这三种容器；语音条另走 wav（入站时已经是 wav）
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".flac")
 
@@ -29,6 +31,12 @@ _SEPARATORS = re.compile(r"[,，、\s]+")
 
 # 这些词是子命令关键字，拿来当歌名会让 /voice sing 的命令解析歧义
 RESERVED_WORDS = ("list", "add", "addforce", "del", "set", "send", "random")
+
+# 歌名/别名/标签的上限：合并转发一个节点一条，超长会让适配器整条失败；
+# 意图提示也会把歌名塞进 system 消息，必须有硬上限。
+MAX_SONG_NAME = 40
+MAX_SONG_TAG = 24
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 _LIBRARY_FILE = "songs.json"
 
@@ -56,6 +64,22 @@ def split_values(raw: str) -> List[str]:
     return result
 
 
+def _clean_field(value: Any, limit: int, label: str) -> Tuple[str, str]:
+    """去掉控制字符并检查长度；返回 ``(清洗后的值, 错误文案)``。"""
+    text = _CONTROL_CHARS.sub("", str(value or "")).strip()
+    if len(text) > limit:
+        return "", f"{label}太长（{len(text)} 字，上限 {limit} 字）"
+    return text, ""
+
+
+def _check_values(values: Sequence[str], limit: int, label: str) -> str:
+    """批量检查别名/标签；返回第一条错误文案（空串=通过）。"""
+    for item in values:
+        if len(item) > limit:
+            return f"{label}「{item[:12]}…」太长（上限 {limit} 字）"
+    return ""
+
+
 def has_audio_extension(name: str) -> bool:
     return str(name or "").strip().lower().endswith(AUDIO_EXTENSIONS)
 
@@ -79,8 +103,9 @@ class Song:
 
     def label(self) -> str:
         """列表里的一行：``名称 · 时长 · 别名/标签``。"""
-        minutes = int(self.duration_s // 60)
-        seconds = round(self.duration_s % 60)
+        # 先按总秒数四舍五入再 divmod，避免 59.6s 显示成 0:60、3599.5s 显示成 59:60。
+        total_seconds = max(0, round(float(self.duration_s)))
+        minutes, seconds = divmod(total_seconds, 60)
         parts = [self.name, f"{minutes}:{seconds:02d}"]
         extra = [*self.aliases, *self.tags]
         if extra:
@@ -169,13 +194,10 @@ def load_library(path: Path) -> Tuple[List[Song], List[str]]:
 
 
 def save_library(path: Path, songs: Sequence[Song]) -> None:
-    """写回 ``songs.json``；先写临时文件再替换，避免半截文件。"""
+    """写回 ``songs.json``；临时名唯一 + ``os.replace``，避免半截文件与并发互踩。"""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps([song_to_dict(song) for song in songs], ensure_ascii=False, indent=2)
-    temp = target.with_suffix(".tmp")
-    temp.write_text(payload + "\n", encoding="utf-8")
-    temp.replace(target)
+    atomic_write_text(target, payload + "\n")
 
 
 def _taken_by(taken: Dict[str, str], keys: Iterable[str], exclude_id: str = "") -> Optional[str]:
@@ -212,36 +234,59 @@ def assign_id(songs: Sequence[Song], name: str) -> str:
     return f"{base}-{index}"
 
 
-def match_songs(songs: Sequence[Song], query: str) -> List[Song]:
-    """匹配优先级：name 精确 → alias 精确 → tag 精确 → name/alias 子串。
+def match_tiers(songs: Sequence[Song], query: str) -> List[List[Song]]:
+    """按优先级返回匹配层级：name 精确 → alias 精确 → tag 精确 → 子串。
 
-    返回去重后的列表；调用方在多条命中时随机取一（用户 2026-11-19 定）。
+    每层内部已经去重；层与层之间可能有重复（同一首歌既同名又含子串），
+    ``match_songs`` 会按出现顺序摊平并去重。调用方如果要"精确点歌"，
+    应使用 ``best_matches``，不要对摊平后的列表随机。
     """
     key = normalize_key(query)
     if not key:
         return []
+    tiers: List[List[Song]] = []
+    exact_name = [song for song in songs if normalize_key(song.name) == key]
+    if exact_name:
+        tiers.append(exact_name)
+    exact_alias = [song for song in songs if any(normalize_key(alias) == key for alias in song.aliases)]
+    if exact_alias:
+        tiers.append(exact_alias)
+    exact_tag = [song for song in songs if any(normalize_key(tag) == key for tag in song.tags)]
+    if exact_tag:
+        tiers.append(exact_tag)
+    if len(key) >= 2:
+        contains = [
+            song
+            for song in songs
+            if key in normalize_key(song.name)
+            or any(key in normalize_key(alias) for alias in song.aliases)
+        ]
+        if contains:
+            tiers.append(contains)
+    return tiers
+
+
+def match_songs(songs: Sequence[Song], query: str) -> List[Song]:
+    """匹配优先级：name 精确 → alias 精确 → tag 精确 → name/alias 子串。
+
+    返回去重后的列表；需要"精确优先"的场景请用 ``best_matches``。
+    """
     result: List[Song] = []
     seen: set[str] = set()
-
-    def push(song: Song) -> None:
-        if song.id not in seen:
-            seen.add(song.id)
-            result.append(song)
-
-    for song in songs:
-        if normalize_key(song.name) == key:
-            push(song)
-    for song in songs:
-        if any(normalize_key(alias) == key for alias in song.aliases):
-            push(song)
-    for song in songs:
-        if any(normalize_key(tag) == key for tag in song.tags):
-            push(song)
-    if len(key) >= 2:
-        for song in songs:
-            if key in normalize_key(song.name) or any(key in normalize_key(alias) for alias in song.aliases):
-                push(song)
+    for tier in match_tiers(songs, query):
+        for song in tier:
+            if song.id not in seen:
+                seen.add(song.id)
+                result.append(song)
     return result
+
+
+def best_matches(songs: Sequence[Song], query: str) -> List[Song]:
+    """只返回最高优先级那一层：精确同名时不会把「晴天娃娃」也混进来随机。"""
+    for tier in match_tiers(songs, query):
+        if tier:
+            return list(tier)
+    return []
 
 
 def pick_random(songs: Sequence[Song], exclude_ids: Sequence[str] = ()) -> Optional[Song]:
@@ -302,7 +347,9 @@ def add_song(
     force: bool = False,
 ) -> Tuple[Optional[Song], str]:
     """新增或（``force``）替换一首歌；返回 (歌曲, 错误文案)。"""
-    clean = str(name or "").strip()
+    clean, problem = _clean_field(name, MAX_SONG_NAME, "歌名")
+    if problem:
+        return None, problem
     if not clean:
         return None, "要一个歌名：/voice sing add <歌名>"
     if normalize_key(clean) in RESERVED_WORDS:
@@ -343,6 +390,9 @@ def delete_song(songs: List[Song], name: str) -> Tuple[Optional[Song], str]:
         if normalize_key(song.name) == normalize_key(clean):
             return songs.pop(index), ""
     by_alias = find_conflict(songs, [clean])
+    if by_alias is None:
+        key = normalize_key(clean)
+        by_alias = next((song for song in songs if any(normalize_key(tag) == key for tag in song.tags)), None)
     if by_alias is not None:
         return None, f"「{clean}」是「{by_alias.name}」的别名或标签，删除请用歌名本身"
     return None, f"没有叫「{clean}」的歌"
@@ -362,11 +412,16 @@ def set_song_field(
 
     field_key = str(field_name or "").strip().lower()
     if field_key in ("name", "歌名"):
-        new_name = str(value or "").strip()
+        new_name, problem = _clean_field(value, MAX_SONG_NAME, "歌名")
+        if problem:
+            return None, problem
         if not new_name:
             return None, "歌名不能清空"
         if normalize_key(new_name) in RESERVED_WORDS:
             return None, f"「{new_name}」是命令关键字，换个名字吧"
+        # 改名不能撞自己的别名：唯一性规则要求 name 与 alias 不重复。
+        if normalize_key(new_name) in {normalize_key(alias) for alias in song.aliases}:
+            return None, f"「{new_name}」已经是这首歌的别名，不用改成同名"
         conflict = find_conflict(songs, [new_name], exclude_id=song.id)
         if conflict is not None:
             return None, f"「{conflict.name}」已经用了这个名字"
@@ -375,6 +430,9 @@ def set_song_field(
 
     values = split_values(value)
     if field_key in ("alias", "aliases", "别名"):
+        problem = _check_values(values, MAX_SONG_TAG, "别名")
+        if problem:
+            return None, problem
         conflict = find_conflict(songs, values, exclude_id=song.id)
         if conflict is not None:
             return None, f"别名「{conflict.name}」已被占用；想共用检索词请放进 tag"
@@ -382,6 +440,9 @@ def set_song_field(
         return song, ""
 
     if field_key in ("tag", "tags", "标签"):
+        problem = _check_values(values, MAX_SONG_TAG, "标签")
+        if problem:
+            return None, problem
         song.tags = values
         return song, ""
 

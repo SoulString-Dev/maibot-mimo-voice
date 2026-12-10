@@ -15,7 +15,7 @@
 - 内建定时语音：到点主动往指定群 / QQ 发一条语音（默认关）。
 - 对外 API `voice_say`：其他插件或脚本可以直接要一段语音，也可指定会话发送。
 - 对外 API 默认自带随机口令：`api.token` 留空就自动生成并持久化，私聊 `/voice status` 可查；也可把 `api.auth_enabled` 关掉来跳过校验（默认开）。
-- 配置页全中文：12 个小节、77 个字段（含定时条目、触发词等列表项的子字段）都写了中文标签与说明。
+- 配置页全中文：12 个小节、77 个字段，另有 8 个列表项子字段（共 85 个可填项）都写了中文标签与说明。
 - 本地曲库点歌：管理员把 mp3/wav/flac 入库存成「歌名」，群里或私聊 `/voice sing 歌名` 直接发语音条。
 - 合成前清洗文本（表情、引号、波浪号、省略号、重复标点），并用风格指令压住音色漂移；英文默认只删 `ww` / `emmm` 这类复读口癖，`LLM`、`token`、`cos` 等真词原样朗读。
 
@@ -238,14 +238,29 @@ text = "早上好，今天也要加油呀"
 | `stream_id` | 给了就发送到该会话；不给只返回音频 |
 | `return_audio` | 指定 `stream_id` 时，是否同时在结果里返回 base64 音频 |
 | `token` | 必须原样传入当前口令（留空时自动生成，见下）；关掉口令校验（`api.auth_enabled = false`）时不需要 |
+| `timeout_ms` | 可选。0（默认）= 沿用 `general.timeout`；否则 1000–130000，作为「排队 + 合成 + 后处理」的总预算，超时返回 `code=timeout` |
 
-返回 `{"success": true, "seconds": 3.2, "audio_base64": "..."}`（发送成功且未要音频时不含 `audio_base64`）；失败返回 `{"success": false, "error": "..."}`。
+成功返回 `{"success": true, "seconds": 3.2, "audio_base64": "..."}`（发送成功且未要音频时不含 `audio_base64`）；失败返回 `{"success": false, "code": "...", "error": "..."}`。`error` 文案保持兼容，新调用方建议按 `code` 分支：
 
-宿主调用 API 时**不会带上调用方身份**，所以这里用共享口令而不是按插件 id 白名单。默认 `api.enabled = true`、`api.auth_enabled = true`、`token` 留空：插件首次启动会自动生成一个随机口令，写进插件数据目录的 `api-token.txt`，重启沿用；私聊 `/voice status` 可以看到它的明文，调用方把同一个值放进 `token` 参数即可。想固定口令就直接填 `token`；确实不需要校验（仅限完全可信的本机环境）就把 `api.auth_enabled` 关掉。全局限流 `api.rate_limit_seconds` 默认 5 秒。
+| `code` | 含义 |
+|---|---|
+| `api_disabled` | `api.enabled` 或 `plugin.enabled` 关闭 |
+| `auth_failed` | `token` 不正确 |
+| `empty_text` | `text` 为空 |
+| `text_too_long` | 超过 `general.max_text_length` |
+| `invalid_timeout` | `timeout_ms` 不是整数或不在 1000–130000 |
+| `rate_limited` | 未到 `api.rate_limit_seconds` 间隔 |
+| `empty_after_clean` | 清洗后没有可朗读内容 |
+| `busy` | 已有合成占用名额且 `delivery.skip_when_busy = true` |
+| `timeout` | 显式 `timeout_ms` 预算耗尽 |
+| `synthesis_failed` | 上游/后处理失败，看 `error` |
+| `send_failed` | 指定了 `stream_id` 但宿主发送失败 |
+
+`timeout_ms` 只包住合成链路，不额外限制发送；不传时行为与旧版完全一致。宿主调用 API 时**不会带上调用方身份**，所以这里用共享口令而不是按插件 id 白名单。默认 `api.enabled = true`、`api.auth_enabled = true`、`token` 留空：插件首次启动会自动生成一个随机口令，写进插件数据目录的 `api-token.txt`，重启沿用；私聊 `/voice status` 可以看到它的明文，调用方把同一个值放进 `token` 参数即可。想固定口令就直接填 `token`；确实不需要校验（仅限完全可信的本机环境）就把 `api.auth_enabled` 关掉。全局限流 `api.rate_limit_seconds` 默认 5 秒。
 
 ## 唱歌点播（0.7.0）
 
-把本地曲库里的歌当语音条发出来。一首歌最多 5 分钟（`max_duration_seconds`，5–1800 秒）、曲库最多 50 首、总容量默认 500 MB（`max_total_mb`），mp3 / wav / flac 都可以，**不需要 ffmpeg**。
+把本地曲库里的歌当语音条发出来。一首歌最多 5 分钟（`max_duration_seconds`，5–1800 秒）、曲库最多 50 首、总容量默认 500 MB（`max_total_mb`），歌名最长 40 字、别名/标签各最长 24 字，mp3 / wav / flac 都可以，**不需要 ffmpeg**。点歌按「歌名精确 → 别名精确 → 标签精确 → 包含」取最高层匹配，`/voice sing 晴天` 不会被随机配成「晴天娃娃」。
 
 **入库**（管理员，**只能私聊**）：先发音频——语音条、mp3/wav/flac 文件，或 QQ 文件消息——然后在 120 秒内发
 
@@ -321,6 +336,8 @@ intent_patterns = ["(?:唱|来|放|点)一?(?:首|个)"]
 | `intent_candidates` | `5` | 最多给模型看几首候选 |
 | `random_patterns` | `["(?:随机|随便|任意)(?:唱|来|放)?(?:一)?(?:首|个)"]` | 随机点歌正则；命中后模型调用 `mimo_voice_play_random`，从曲库随机发一首（避开本会话最近 3 首） |
 
+把 `intent_patterns` 清空（或只留空行/空串）表示**显式关闭**意图层，不会再回退默认正则；只有「写了但全写错」才会退回默认并告警。
+
 注入只在命中后发生一次，同一会话 30 秒内不重复注入；上一轮注入的提示会在下一次 planner 请求前清掉。播放工具（`mimo_voice_play_song` / `mimo_voice_play_random`）只有在**这一轮命中了意图、且曲库非空**时才暴露给模型；没命中、曲库为空、或 `/voice sing` 没开时都藏起来——否则模型会自己找机会放歌（0.7.0 早期没这层门控，线上确实发生过一次没点歌也播了，`a4a50fa` 起修掉）。
 
 ## 群聊 / 私聊过滤
@@ -349,7 +366,7 @@ private_mode = "全部"
 下载前还会校验域名与内网地址（见上文「松」与安全说明）。不开启唱歌点播（`songs.enabled = false`，默认）
 时这些 API 一次都不会被调用。
 
-## 配置说明（共 77 项，日常只需动前 12 项）
+## 配置说明（共 77 个字段 + 8 个列表项子字段，日常只需动前 12 项）
 
 ### 基础
 
@@ -375,7 +392,7 @@ private_mode = "全部"
 
 | 配置 | 默认 | 说明 |
 |---|---|---|
-| `plugin.config_version` | `0.8.0` | 配置版本号（内部使用，无需修改） |
+| `plugin.config_version` | `0.8.1` | 配置版本号（内部使用，无需修改） |
 | `mimo.api_base_url` | `https://api.xiaomimimo.com/v1` | 必须是 https 公网地址；写成内网/本机地址会回退官方地址并告警 |
 | `mimo.model` | `mimo-v2.5-tts-voiceclone` | 也可用 `mimo-v2.5-tts`（预置音色） |
 | `mimo.audio_format` | `mp3` | `mp3` / `wav`；开了任一音频后处理时自动改用 `wav`，此项实际被忽略 |
@@ -445,8 +462,9 @@ private_mode = "全部"
 │   ├── song_library.py          # 曲库：songs.json 读写 / 匹配 / 别名与标签
 │   ├── song_intent.py           # 点歌意图：正则编译 / @ 与点名判断 / 候选提示
 │   ├── song_media.py            # 音频探测（mp3 / wav / flac 时长）与 wav 降采样
+│   ├── atomic.py                # 原子写：唯一临时文件 + os.replace + 重试
 │   └── pending.py               # 临时池：入站音频旁路落盘、认领与过期清理
-├── tests/                       # 670 条断言，不依赖 pytest
+├── tests/                       # 729 条断言，不依赖 pytest
 ├── config.example.toml
 ├── _manifest.json
 ├── assets/icon.svg              # 商店图标
@@ -573,8 +591,8 @@ python -c "import tomllib; tomllib.load(open('config.example.toml','rb'))"
 # 静态检查 + 类型检查 + 单测（依赖见 requirements-dev.txt）
 pip install -r requirements-dev.txt
 ruff check .
-mypy plugin.py core   # 需先装 maibot-plugin-sdk，否则基类被当作 Any，会漏掉 self.config 的类型问题
-python tests/run_all.py     # 十五组共 670 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层）
+mypy plugin.py core tests tools   # 需先装 maibot-plugin-sdk，否则基类被当作 Any，会漏掉 self.config 的类型问题
+python tests/run_all.py     # 十六组共 729 条断言（文本/音频/配置/超时/触发/命令/触发词/定时/并存/API/点播/曲库/探测/意图层/回归）
 ```
 
 Windows 上等价的一条命令：`pwsh -File tools/run_checks.ps1`（已处理控制台编码与临时目录的差异）。

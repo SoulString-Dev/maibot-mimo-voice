@@ -13,6 +13,6 @@ Set-Location (Split-Path -Parent $PSScriptRoot)
 Write-Host "== ruff =="
 python -m ruff check --no-cache .
 Write-Host "== mypy =="
-python -m mypy plugin.py core
+python -m mypy plugin.py core tests tools
 Write-Host "== tests =="
 python tests/run_all.py

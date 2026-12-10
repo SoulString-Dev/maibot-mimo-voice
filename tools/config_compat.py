@@ -28,8 +28,8 @@ PREFERRED_BY_KEY = {
 
 
 def _parse(text: str):
-    sections = {}  # name -> {key: raw value string}
-    order = []
+    sections: dict[str, dict[str, str]] = {}  # name -> {key: raw value string}
+    order: list[str] = []
     current = ""
     for line in text.splitlines():
         stripped = line.strip()

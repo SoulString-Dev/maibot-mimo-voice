@@ -66,7 +66,7 @@ checker.equal("网络错误", timeout.classify_failure(FakeClientError("Cannot c
 plugin, config, logger = make_plugin(module)
 checker.equal("插件读到的超时就是配置值", float(plugin.config.general.timeout), 25.0)
 
-captured = {}
+captured: dict[str, object] = {}
 
 
 async def _fake_once(text: str, timeout: float, attempt: int = 1) -> bytes:

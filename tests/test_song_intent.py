@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -19,7 +20,7 @@ def seed_library(root: Path, songs: list[tuple[str, list[str], list[str]]]) -> P
     """在 root/songs 下造几首歌：文件名用歌名拼音化，内容随便（只验证路径拼装）。"""
     songs_dir = root / "songs"
     songs_dir.mkdir(parents=True, exist_ok=True)
-    library = []
+    library: list[Any] = []
     for index, (name, aliases, tags) in enumerate(songs):
         file_name = f"{index:02d}.wav"
         (songs_dir / file_name).write_bytes(b"RIFF" + b"\x00" * 32)
@@ -118,7 +119,7 @@ note = intent.build_hint(["雨爱 · 2:20 · 别名 司凤"], "雨爱", 5)
 checker.check("提示里有候选", "1. 雨爱" in note, note)
 checker.check("提示里点名工具", "mimo_voice_play_song" in note, note)
 
-items = [{"item_type": "SystemMessageItem", "meta": {}, "parts": []}]
+items: list[dict[str, Any]] = [{"item_type": "SystemMessageItem", "meta": {}, "parts": []}]
 checker.check("追加到已有 system 消息", intent.append_hint(items, "提示", item_id="x", timestamp="t"))
 checker.equal("system 只有一条", len(items), 1)
 checker.equal("parts 已追加", items[0]["parts"][0]["text"], "提示")
@@ -127,11 +128,11 @@ items = [{"item_type": "UserMessageItem", "meta": {}, "parts": []}]
 checker.check("没有 system 消息时新建", intent.append_hint(items, "提示", item_id="x", timestamp="t"))
 checker.equal("新条目插在最前", items[0]["item_type"], "SystemMessageItem")
 
-stale_item = {"item_type": "SystemMessageItem", "meta": {"item_id": "keep"}, "parts": [
+stale_item: dict[str, Any] = {"item_type": "SystemMessageItem", "meta": {"item_id": "keep"}, "parts": [
     {"type": "text", "text": "普通系统提示"},
     {"type": "text", "text": intent.HINT_MARK + "上一轮的点歌提示"},
 ]}
-marker_item = {"item_type": "SystemMessageItem", "meta": {"item_id": "mimo-voice-song-abc"}, "parts": []}
+marker_item: dict[str, Any] = {"item_type": "SystemMessageItem", "meta": {"item_id": "mimo-voice-song-abc"}, "parts": []}
 container = [stale_item, marker_item]
 removed = intent.strip_stale_notes(container)
 checker.equal("清掉旧点歌提示", removed, 2)

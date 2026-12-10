@@ -47,7 +47,7 @@ def ready(module, **overrides):
     return plugin, config, logger
 
 
-def test_due(module) -> None:
+def test_due(module) -> int:
     check = Checker("定时：到期与去重")
     plugin, _config, _logger = ready(
         module,
@@ -81,7 +81,7 @@ def test_due(module) -> None:
     return check.report()
 
 
-def test_run(module) -> None:
+def test_run(module) -> int:
     check = Checker("定时：发送与跳过")
     plugin, config, logger = ready(module, scheduled={"enabled": True, "entries": [entry()]})
     stub_synthesis(plugin, wav_bytes())

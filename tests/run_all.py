@@ -13,8 +13,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # 子进程强制 UTF-8：Windows 默认 GBK 控制台会让测试里的 emoji 直接 UnicodeEncodeError。
 CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-SUITES = ["test_text.py", "test_audio.py", "test_config.py", "test_timeout.py", "test_trigger.py", "test_commands.py", "test_triggers.py", "test_schedule.py", "test_delivery.py", "test_api.py", "test_scheduled.py",
-    "test_song_library.py", "test_audio_probe.py", "test_songs.py", "test_song_intent.py"]
+# 自动发现，避免新增测试文件忘了登记；__bootstrap.py 等以 _ 开头的辅助文件不会命中。
+SUITES = sorted(path.name for path in HERE.glob("test_*.py"))
+CHILD_TIMEOUT_SECONDS = 180
 
 
 def main() -> int:
@@ -29,14 +30,20 @@ def main() -> int:
     for name in SUITES:
         path = HERE / name
         print(f"\n=== {name} ===")
-        result = subprocess.run(
-            [sys.executable, str(path)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=CHILD_ENV,
-        )
+        try:
+            result = subprocess.run(
+                [sys.executable, str(path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=CHILD_ENV,
+                timeout=CHILD_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            failed.append((name, f"timeout {CHILD_TIMEOUT_SECONDS}s"))
+            print(f"  TIMEOUT after {CHILD_TIMEOUT_SECONDS}s")
+            continue
         output = (result.stdout or "") + (result.stderr or "")
         print(output.rstrip())
         if result.returncode != 0:

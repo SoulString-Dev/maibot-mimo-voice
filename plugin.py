@@ -18,9 +18,11 @@ import base64
 import contextlib
 import copy
 import hashlib
+import hmac
 import io
 import json
 import math
+import os
 import random
 import secrets
 import shutil
@@ -51,6 +53,7 @@ from .core import text as _text
 from .core import timeout as _timeout
 from .core import trigger as _trigger
 from .core import triggers as _triggers
+from .core.atomic import atomic_write_bytes
 from .core.audio import (
     _apply_gain_curve,
     _concat_path,
@@ -66,6 +69,8 @@ from .core.audio import (
 )
 from .core.config import MiMoVoiceConfig
 from .core.constants import (
+    _API_MAX_TIMEOUT_MS,
+    _API_MIN_TIMEOUT_MS,
     _AUDIO_SECONDS_CAP,
     _AUDIO_SECONDS_PER_CHAR,
     _FFMPEG_BIN,
@@ -184,8 +189,11 @@ class MiMoVoicePlugin(MaiBotPlugin):
         self._timbre_target_cache: Optional[List[float]] = None
         self._timbre_target_stamp: str = ""
         self._reference_built_suffix: Optional[str] = None
+        self._reference_lock = asyncio.Lock()
         self._warned: set[str] = set()
         self._synthesis_slots = asyncio.Semaphore(1)
+        # 入站音频下载的并发闸门（NAS 内存小；多人同时发文件时不要无限并发）
+        self._media_slots = asyncio.Semaphore(2)
         # 被 @ / 点名后的一次性优先窗口（只在 trigger.mention_priority 打开时记录）
         self._mention_priority = _trigger.MentionPriority()
         # 对外 API 的上次调用时间（全局限流用；宿主不传调用方身份）
@@ -219,6 +227,11 @@ class MiMoVoicePlugin(MaiBotPlugin):
         self._intent_last: Dict[str, float] = {}
         self._intent_patterns_cache: Optional[Tuple[Tuple[str, ...], List[Any]]] = None
         self._song_tool_stamp: Optional[Tuple[int, int]] = None
+        self._song_tool_ready_cache: bool = False
+        # 曲库解析缓存：键是 (路径, mtime_ns, size)，命中时只做浅拷贝，不再读盘/解析 JSON。
+        self._songs_cache: Optional[Tuple[Tuple[str, int, int], List[Any]]] = None
+        # 放行名单预编译；配置热更新时清空，避免每条消息都重建 set。
+        self._filter_ids: Optional[Tuple[frozenset[str], frozenset[str]]] = None
         # 只在真的命中意图的那一轮把播放工具暴露给模型：session -> 过期时间
         self._intent_armed: Dict[str, float] = {}
         # 随机点歌（0.7.0 增量）：命中 random_patterns 的轮次，以及各会话最近放过的歌
@@ -230,6 +243,8 @@ class MiMoVoicePlugin(MaiBotPlugin):
         self._housekeeping_task: Optional[asyncio.Task] = None
         # 「点名」识别的称呼集合（bot 昵称 + alias_names + 配置里的 intent_names）
         self._mention_names: List[str] = []
+        # 即使一个称呼都没解析出来也要记住"已经找过了"，否则每条入站消息都会重读宿主 TOML。
+        self._mention_names_loaded: bool = False
         # 对外 API 口令（0.8.0）：token 留空时自动生成并持久化，进程内缓存
         self._api_token_cache: str = ""
 
@@ -302,15 +317,26 @@ class MiMoVoicePlugin(MaiBotPlugin):
             self.ctx.logger.debug("参考音频体检跳过：%s", exc)
         self._flush_config_warnings()
         base_host = urlsplit(self.config.mimo.api_base_url).hostname or ""
-        if base_host and not base_host.endswith("xiaomimimo.com"):
+        official = base_host == "xiaomimimo.com" or base_host.endswith(".xiaomimimo.com")
+        if base_host and not official:
             self.ctx.logger.warning(
                 "待合成文本与参考音频会发送到自建/第三方地址 %s，请确认可信；"
                 "若只是误填，把 mimo.api_base_url 改回 https://api.xiaomimimo.com/v1",
                 base_host,
             )
         self._start_scheduler()
-        if self._songs_enabled() and self._housekeeping_task is None:
-            self._housekeeping_task = asyncio.create_task(self._song_housekeeping_loop())
+        self._sync_housekeeping()
+
+    def _sync_housekeeping(self) -> None:
+        """按 ``songs.enabled`` 启停后台维护任务；任务已死（异常退出）也会被重新拉起。"""
+        task = self._housekeeping_task
+        if self._songs_enabled():
+            if task is None or task.done():
+                self._housekeeping_task = asyncio.create_task(self._song_housekeeping_loop())
+            return
+        if task is not None:
+            task.cancel()
+            self._housekeeping_task = None
 
     def _flush_config_warnings(self) -> None:
         """把本轮配置校验攒下的告警按类别去重后打一次就清空。
@@ -334,12 +360,24 @@ class MiMoVoicePlugin(MaiBotPlugin):
             self.ctx.logger.warning("另有 %d 类配置告警未展开，详见 config.toml 与插件文档", hidden)
 
     async def on_unload(self) -> None:
-        if self._housekeeping_task is not None:
-            self._housekeeping_task.cancel()
-            self._housekeeping_task = None
-        await self._stop_scheduler()
-        for task in list(self._pending_text_tasks):
+        task = self._housekeeping_task
+        self._housekeeping_task = None
+        if task is not None:
             task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await self._stop_scheduler()
+        runs = list(self._schedule_runs)
+        for run in runs:
+            run.cancel()
+        if runs:
+            await asyncio.gather(*runs, return_exceptions=True)
+        self._schedule_runs.clear()
+        pending = list(self._pending_text_tasks)
+        for text_task in pending:
+            text_task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         self._pending_text_tasks.clear()
         await self._close_session()
 
@@ -349,10 +387,30 @@ class MiMoVoicePlugin(MaiBotPlugin):
         await self._stop_scheduler()
         self._schedule_done.clear()
         await self._close_session()
+        # 所有由配置派生/缓存的状态都清掉，否则热更新后仍按旧称呼、旧路径、旧名单工作。
         self._random_decisions.clear()
         self._text_override_sessions.clear()
         self._llm_voice_requests.clear()
         self._scope_cache.clear()
+        self._trigger_requests.clear()
+        self._trigger_last_hit.clear()
+        self._song_cues.clear()
+        self._intent_last.clear()
+        self._intent_armed.clear()
+        self._random_armed.clear()
+        self._sing_recent.clear()
+        self._self_sent_texts.clear()
+        self._consumed_media.clear()
+        self._filter_ids = None
+        self._mention_names = []
+        self._mention_names_loaded = False
+        self._mention_priority.clear()
+        self._songs_cache = None
+        self._song_tool_stamp = None
+        self._song_tool_ready_cache = False
+        self._pending_cache = None
+        self._intent_patterns_cache = None
+        self._random_patterns_cache = None
         self._reference_uri = None
         self._reference_stamp = ""
         self._reference_signature = None
@@ -360,12 +418,17 @@ class MiMoVoicePlugin(MaiBotPlugin):
         self._timbre_target_stamp = ""
         self._reference_built_suffix = None
         self._warned.clear()
+        # _synthesize_guarded 会捕获本次使用的 Semaphore 并 release 回同一个对象，
+        # 所以这里可以直接换新对象；在途任务释放旧对象不会影响新配置。
         self._synthesis_slots = asyncio.Semaphore(max(1, int(self.config.mimo.max_concurrent)))
         self.ctx.logger.info("MiMo 语音插件配置已热更新")
         self._api_token_cache = ""
         self._prepare_api_auth()
+        self._check_admin_entries()
         self._flush_config_warnings()
-        self._start_scheduler()
+        # 热更新不补跑当前分钟（_schedule_done 刚被清空，补跑会重复发定时语音）。
+        self._start_scheduler(catch_up=False)
+        self._sync_housekeeping()
 
     async def _close_session(self) -> None:
         if self._session is not None and not self._session.closed:
@@ -416,7 +479,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(token + "\n", encoding="utf-8")
+            atomic_write_bytes(path, (token + "\n").encode("utf-8"))
         except OSError as exc:
             self.ctx.logger.warning("无法把 API 口令写入 %s：%s", path, exc)
 
@@ -682,6 +745,10 @@ class MiMoVoicePlugin(MaiBotPlugin):
         output = workdir / f"reference-{signature}{suffix}"
         if output.is_file() and output.stat().st_size > 0:
             return output.read_bytes()
+        # 先写临时文件再原子替换：ffmpeg 中途失败不会留下“大小 >0 但内容截断”的缓存。
+        building = workdir / f".reference-{signature}.part{suffix}"
+        with contextlib.suppress(OSError):
+            building.unlink()
         limit = float(_REFERENCE_MAX_CLIP_SECONDS)
         silence = float(_REFERENCE_SILENCE_DB)
         trim_chain = (
@@ -694,7 +761,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             if source is None:
                 return None
             ok = self._encode_reference(
-                source, output, f"{trim_chain}atrim=0:{limit},asetpts=N/SR/TB", "裁剪"
+                source, building, f"{trim_chain}atrim=0:{limit},asetpts=N/SR/TB", "裁剪"
             )
         elif strategy == "balanced":
             clip = float(_REFERENCE_BALANCED_CLIP_SECONDS)
@@ -711,7 +778,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             listing.write_text(
                 "".join(f"file '{_concat_path(piece)}'\n" for piece in pieces), encoding="utf-8"
             )
-            ok = self._concat_reference(listing, output, ["-c:a", "pcm_s16le"], "拼接")
+            ok = self._concat_reference(listing, building, ["-c:a", "pcm_s16le"], "拼接")
         else:  # full_merge
             listing = workdir / f"merge-{signature}.txt"
             listing.write_text(
@@ -719,12 +786,19 @@ class MiMoVoicePlugin(MaiBotPlugin):
             )
             ok = self._concat_reference(
                 listing,
-                output,
+                building,
                 ["-c:a", "libmp3lame", "-b:a", f"{int(_REFERENCE_BITRATE_KBPS)}k"],
                 "合并",
             )
-        if ok and output.is_file() and output.stat().st_size > 0:
+        if ok and building.is_file() and building.stat().st_size > 0:
+            try:
+                os.replace(building, output)
+            except OSError as exc:
+                self._warn_once("reference:replace", "参考缓存落盘失败：%s", exc)
+                return None
             return output.read_bytes()
+        with contextlib.suppress(OSError):
+            building.unlink()
         return None
 
     def _report_reference_health(self) -> None:
@@ -817,7 +891,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             self._warn_once("reference:prepare", "参考音频自动瘦身失败（%s），改用原文件", exc)
             return None
         with contextlib.suppress(OSError):
-            output.write_bytes(payload)
+            atomic_write_bytes(output, payload)
         self.ctx.logger.info(
             "参考音频已自动瘦身：%s %.2fs → %.2fs（%d 段），峰值 %.1f dBFS",
             path.name,
@@ -854,32 +928,46 @@ class MiMoVoicePlugin(MaiBotPlugin):
         return files[0].read_bytes()
 
     def _reference_stamp_value(self) -> str:
-        """参考音频的"指纹"：换文件或重新生成后要能让缓存的 data URI 失效。"""
-        try:
-            path = self._reference_path()
-            stat = path.stat()
-        except OSError:
+        """参考音频的"指纹"：换文件或重新生成后要能让缓存的 data URI 失效。
+
+        多文件策略（best_single/balanced/full_merge）实际用的是 ``voices/`` 里的素材，
+        只看 ``voice.reference_path`` 会让新增/替换素材一直命中旧缓存。
+        """
+        files = self._reference_source_files()
+        if not files:
             return "missing"
-        return f"{path}|{stat.st_mtime_ns}|{stat.st_size}"
+        parts: List[str] = []
+        for path in files:
+            try:
+                stat = path.stat()
+            except OSError:
+                return "missing"
+            parts.append(f"{path.name}:{stat.st_mtime_ns}:{stat.st_size}")
+        return "|".join(parts)
 
     async def _ensure_reference_uri(self) -> str:
-        stamp = self._reference_stamp_value()
-        if self._reference_uri and stamp == self._reference_stamp:
+        # 多个合成并发时只允许一个线程构建/重编码参考音频，避免同时写同一份缓存文件。
+        async with self._reference_lock:
+            stamp = self._reference_stamp_value()
+            if self._reference_uri and stamp == self._reference_stamp:
+                return self._reference_uri
+            # ffmpeg 预处理是同步阻塞调用，放到线程里跑，避免卡住 Runner 事件循环。
+            payload = await asyncio.to_thread(self._reference_bytes)
+            if not payload:
+                raise ValueError(f"未找到参考音频：{self._reference_path()}")
+            limit = _REFERENCE_MAX_BYTES
+            if len(payload) > limit:
+                raise ValueError(
+                    f"参考音频过大（{len(payload) / 1024 / 1024:.1f}MB），"
+                    f"超过 {limit / 1024 / 1024:.1f}MB 限制"
+                )
+            built = (self._reference_built_suffix or "").lstrip(".").lower()
+            suffix = built or self._reference_path().suffix.lower().lstrip(".") or "wav"
+            mime = f"audio/{suffix}" if suffix not in {"mpeg", "m4a"} else "audio/mpeg"
+            encoded = base64.b64encode(payload).decode("ascii")
+            self._reference_uri = f"data:{mime};base64,{encoded}"
+            self._reference_stamp = stamp
             return self._reference_uri
-        # ffmpeg 预处理是同步阻塞调用，放到线程里跑，避免卡住 Runner 事件循环。
-        payload = await asyncio.to_thread(self._reference_bytes)
-        if not payload:
-            raise ValueError(f"未找到参考音频：{self._reference_path()}")
-        limit = _REFERENCE_MAX_BYTES
-        if len(payload) > limit:
-            raise ValueError(f"参考音频过大（{len(payload) / 1024 / 1024:.1f}MB），超过 9.5MB 限制")
-        built = (self._reference_built_suffix or "").lstrip(".").lower()
-        suffix = built or self._reference_path().suffix.lower().lstrip(".") or "wav"
-        mime = f"audio/{suffix}" if suffix not in {"mpeg", "m4a"} else "audio/mpeg"
-        encoded = base64.b64encode(payload).decode("ascii")
-        self._reference_uri = f"data:{mime};base64,{encoded}"
-        self._reference_stamp = stamp
-        return self._reference_uri
 
     # ------------------------------------------------------------------- 合成
 
@@ -1198,12 +1286,15 @@ class MiMoVoicePlugin(MaiBotPlugin):
         timeout = float(self.config.general.timeout)
         attempts = max(0, int(self.config.mimo.retry_attempts))
         backoff = max(0.0, float(self.config.mimo.retry_backoff_seconds))
+        # 配置热更新可能替换 self._synthesis_slots；本次请求从哪个对象 acquire，
+        # 就必须 release 回哪个对象，否则会把新信号量的 permit 越加越多。
+        slots = self._synthesis_slots
         last_error: Optional[BaseException] = None
         for attempt in range(attempts + 1):
-            if self._synthesis_slots.locked() and self.config.delivery.skip_when_busy:
+            if slots.locked() and self.config.delivery.skip_when_busy:
                 raise _SynthesisBusy("已有语音正在合成")
             # 并发没满时 acquire 是即时的；满了且允许排队时在这里等
-            await self._synthesis_slots.acquire()
+            await slots.acquire()
             retryable: Optional[BaseException] = None
             try:
                 return await self._synthesize_once(text, timeout, attempt + 1)
@@ -1215,11 +1306,20 @@ class MiMoVoicePlugin(MaiBotPlugin):
                 raise RuntimeError(f"语音合成失败: {exc}") from exc
             finally:
                 # 先释放槽位再退避，否则退避期间别的聊天流会一直被判"忙"
-                self._synthesis_slots.release()
+                slots.release()
             if retryable is None:
                 break
             await asyncio.sleep(backoff * (2 ** attempt))
         raise RuntimeError(f"语音合成失败: {last_error}")
+
+    async def _synthesize_audio(self, text: str) -> bytes:
+        """合成 + 后处理的统一入口；后处理失败只降级为原音频，不阻断发送。"""
+        audio = await self._synthesize_guarded(text)
+        try:
+            return await asyncio.to_thread(self._postprocess, audio)
+        except Exception as exc:  # pragma: no cover - 兜底，正常不该触发
+            self._warn_once("post:failed", "语音后处理失败（%s），本条按原样发出", exc)
+            return audio
 
     # ------------------------------------------------------------------- 文本清洗
 
@@ -1236,19 +1336,31 @@ class MiMoVoicePlugin(MaiBotPlugin):
     def _normalize_ids(self, values: List[str]) -> set[str]:
         return {str(item).strip() for item in values if str(item).strip()}
 
+    def _filter_id_sets(self) -> Tuple[frozenset[str], frozenset[str]]:
+        """把两个 ID 列表预编译成集合；配置热更新时由 ``on_config_update`` 清空。"""
+        cached = self._filter_ids
+        if cached is None:
+            cached = (
+                frozenset(self._normalize_ids(self.config.filters.group_ids)),
+                frozenset(self._normalize_ids(self.config.filters.private_user_ids)),
+            )
+            self._filter_ids = cached
+        return cached
+
     def _filter_allows(self, scope: str, group_id: str, user_id: str) -> bool:
+        group_ids, private_ids = self._filter_id_sets()
         if scope == "group":
             mode = self.config.filters.group_mode
             if mode == "全部":
                 return True
             ident = group_id
-            listed = ident in self._normalize_ids(self.config.filters.group_ids)
+            listed = ident in group_ids
         else:
             mode = self.config.filters.private_mode
             if mode == "全部":
                 return True
             ident = user_id
-            listed = ident in self._normalize_ids(self.config.filters.private_user_ids)
+            listed = ident in private_ids
         if not ident:
             # 拿不到对方身份（入站映射过期等）：whitelist 保守拦截；
             # blacklist 无法确认命中就放行，否则私聊语音会在闲置 12 小时后静默失效
@@ -1380,6 +1492,11 @@ class MiMoVoicePlugin(MaiBotPlugin):
             # 群里连发同一条/同一批消息时只记一次，避免刷屏
             return
         self._trigger_last_hit[session_id] = now
+        if len(self._trigger_last_hit) > _TTL_CACHE_MAX_ENTRIES:
+            cutoff = now - max(60.0, _TRIGGER_MIN_INTERVAL_SECONDS * 10)
+            self._trigger_last_hit = {key: value for key, value in self._trigger_last_hit.items() if value >= cutoff}
+            if len(self._trigger_last_hit) > _TTL_CACHE_MAX_ENTRIES:
+                self._trigger_last_hit.clear()
         word, mode = hit
         ttl = self._trigger_ttl()
         self._trigger_requests[session_id] = (word, mode, now + ttl)
@@ -1423,15 +1540,18 @@ class MiMoVoicePlugin(MaiBotPlugin):
         """每 10 分钟清一次暂存池过期条目和回收站里的旧文件。
 
         ``PendingPool.prune`` 只在 put 时跑；整晚没人发音频的话过期文件会一直躺着。
+        单次失败（磁盘只读、目录被占用等）只记日志，不能让整个循环永久退出。
         """
-        try:
-            while True:
+        while True:
+            try:
                 await asyncio.sleep(_SONG_HOUSEKEEPING_SECONDS)
                 if not self._songs_enabled():
                     continue
                 await self._song_housekeeping_once()
-        except asyncio.CancelledError:
-            raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.ctx.logger.warning("曲库后台维护失败（%s），%d 秒后重试", exc, _SONG_HOUSEKEEPING_SECONDS)
 
     async def _song_housekeeping_once(self) -> None:
         config = self.config.songs
@@ -1493,19 +1613,40 @@ class MiMoVoicePlugin(MaiBotPlugin):
             self._pending_cache = PendingPool(root)
         return self._pending_cache
 
+    @staticmethod
+    def _song_copy(song: Any) -> Any:
+        """复制一首歌；别名/标签列表也复制，避免调用方就地修改污染缓存。"""
+        clone = copy.copy(song)
+        clone.aliases = list(getattr(song, "aliases", None) or ())
+        clone.tags = list(getattr(song, "tags", None) or ())
+        return clone
+
     def _load_songs(self) -> List[Any]:
+        """读曲库；文件没变时复用上一次解析结果（返回副本，调用方可安全改写字段）。"""
         path = self._songs_file()
         if path is None:
             return []
+        try:
+            stat = path.stat()
+            stamp = (str(path), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = (str(path), 0, 0)
+        cached = self._songs_cache
+        if cached is not None and cached[0] == stamp:
+            return [self._song_copy(song) for song in cached[1]]
         songs, warnings = _songs.load_library(path)
         for message in warnings:
             self._warn_once(f"songs:{message}", "%s", message)
-        return list(songs)
+        stored = [self._song_copy(song) for song in songs]
+        self._songs_cache = (stamp, stored)
+        return songs
 
     def _save_songs(self, songs: List[Any]) -> None:
         path = self._songs_file()
         if path is not None:
             _songs.save_library(path, songs)
+            # 保存后 mtime/size 会变；显式失效，避免下次读到保存前的旧缓存。
+            self._songs_cache = None
 
     # ------------------------------------------------------- 意图层（0.7.0）
 
@@ -1515,7 +1656,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         cached = self._intent_patterns_cache
         if cached is not None and cached[0] == raw:
             return cached[1]
-        patterns, warnings = _song_intent.compile_patterns(list(raw))
+        patterns, warnings = _song_intent.compile_patterns(list(raw), label="songs.intent_patterns")
         for message in warnings:
             self._warn_once(f"intent:{message}", "%s", message)
         self._intent_patterns_cache = (raw, patterns)
@@ -1563,8 +1704,9 @@ class MiMoVoicePlugin(MaiBotPlugin):
     def _cue_mentions_bot(self, text: str, payload: Dict[str, Any]) -> bool:
         if payload.get("is_at") or payload.get("is_mentioned"):
             return True
-        if not self._mention_names:
+        if not self._mention_names_loaded:
             self._mention_names = self._load_mention_names()
+            self._mention_names_loaded = True
         return self._text_mentions_bot(text, self._mention_names)
 
     def _song_cue(self, session_id: str) -> Optional[Dict[str, Any]]:
@@ -1747,7 +1889,9 @@ class MiMoVoicePlugin(MaiBotPlugin):
         cached = self._random_patterns_cache
         if cached is not None and cached[0] == raw:
             return cached[1]
-        patterns, warnings = _song_intent.compile_patterns(list(raw))
+        patterns, warnings = _song_intent.compile_patterns(
+            list(raw), label="songs.random_patterns"
+        )
         for message in warnings:
             self._warn_once(f"random-intent:{message}", "%s", message)
         self._random_patterns_cache = (raw, patterns)
@@ -1757,16 +1901,20 @@ class MiMoVoicePlugin(MaiBotPlugin):
         """曲库非空才把播放工具暴露给模型；没有歌的时候它只会误导模型。"""
         if not self._songs_enabled():
             return False
-        root = self._songs_root()
         path = self._songs_file()
-        if root is None or path is None:
+        if path is None:
             return False
-        stamp = (path.stat().st_mtime_ns if path.exists() else 0, len(self._load_songs()))
-        cached = getattr(self, "_song_tool_stamp", None)
-        if cached is not None and cached == stamp:
-            return bool(stamp[1])
+        try:
+            stat = path.stat()
+        except OSError:
+            return False
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if self._song_tool_stamp == stamp:
+            return self._song_tool_ready_cache
+        ready = bool(self._load_songs())
         self._song_tool_stamp = stamp
-        return bool(stamp[1])
+        self._song_tool_ready_cache = ready
+        return ready
 
 
     @HookHandler(
@@ -1943,7 +2091,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             history = await self._call_adapter_api(
                 "adapter.napcat.message.get_friend_msg_history", {"user_id": user_id, "count": 5}
             )
-        file_id = self._pick_file_id(history, name=name, size=size)
+        file_id = self._pick_file_id(history, name=name, size=size, user_id=user_id)
         if not file_id:
             self.ctx.logger.info("文件消息没找回 file_id：%s（大小 %s）", name, size or "?")
             return ""
@@ -1960,13 +2108,27 @@ class MiMoVoicePlugin(MaiBotPlugin):
         return ""
 
     @staticmethod
-    def _pick_file_id(history: Any, *, name: str, size: int) -> str:
-        """从历史消息里找出同名（同大小优先）的 file 段，返回它的 ``file_id``。"""
+    def _pick_file_id(history: Any, *, name: str, size: int, user_id: str = "") -> str:
+        """从历史消息里找出同名（同大小优先）的 file 段，返回它的 ``file_id``。
+
+        只在 ``user_id`` 已知时校验发送者：伪造的 ``[文件]`` 文本不能让 bot
+        去历史里拉别人刚传的同名文件。
+        """
         messages = history.get("messages") if isinstance(history, dict) else history
         if not isinstance(messages, list):
             return ""
         for message in reversed(messages):
-            segments = message.get("message") if isinstance(message, dict) else None
+            if not isinstance(message, dict):
+                continue
+            if user_id:
+                sender = message.get("sender")
+                sender_id = str(sender.get("user_id") or "") if isinstance(sender, dict) else ""
+                author = str(message.get("user_id") or sender_id or "")
+                # 已知发送者时就严格要求一致：缺发送者信息按「不是本人」处理，
+                # 否则伪造的 [文件] 文本仍能拉到历史里别人刚传的同名文件。
+                if author != str(user_id):
+                    continue
+            segments = message.get("message")
             if not isinstance(segments, list):
                 continue
             for segment in segments:
@@ -1997,6 +2159,23 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return b""
 
     async def _download_media(self, url: str, *, text_source: bool = False) -> bytes:
+        """下载入口：全局最多 2 路并发，排队 + 下载共用一个总超时。
+
+        以前每跳各自 20 秒、最多 4 跳（最坏 80 秒），而 receive 钩子只有 30 秒预算；
+        20s 总超时必须包住信号量排队，否则两个慢下载就能让第三个在 30s 边缘被宿主取消。
+        """
+        try:
+            async with asyncio.timeout(float(self.config.songs.download_timeout_seconds)):
+                async with self._media_slots:
+                    return await self._download_media_once(url, text_source=text_source)
+        except TimeoutError:
+            self.ctx.logger.warning(
+                "音频下载超时（含排队，总预算 %.0fs），已放弃",
+                float(self.config.songs.download_timeout_seconds),
+            )
+            return b""
+
+    async def _download_media_once(self, url: str, *, text_source: bool = False) -> bytes:
         """从 QQ 文件链接下载音频；只认 http(s) + 公网主机，大小按配置截断。
 
         QQ 文件的 CDN 地址目前只有 ``http://<公网 IP>:80/qqdownloadftnv5?...``（2026-11-19 实测），
@@ -2048,7 +2227,11 @@ class MiMoVoicePlugin(MaiBotPlugin):
 
     async def _media_url_problem(self, url: str, *, text_source: bool) -> str:
         """返回链接的问题（空串=可以下）；只做校验，不产生网络请求以外的副作用。"""
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            # 例：http://[abc/x.mp3 会抛 Invalid IPv6 URL；不能让它打断整条消息的收集。
+            return "bad-url"
         scheme = parts.scheme.lower()
         if scheme not in ("http", "https"):
             return "scheme"
@@ -2130,6 +2313,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             sender=sender,
             message_id=message_id,
             source=source,
+            digest_value=digest,
         )
         await asyncio.to_thread(
             pool.prune,
@@ -2179,12 +2363,12 @@ class MiMoVoicePlugin(MaiBotPlugin):
             await self._sing_send(stream_id, songs, user_id, platform, extra, name)
         elif action in ("add", "addforce"):
             await self._sing_add(
-                stream_id, songs, name, force=action == "addforce", user_id=user_id, group_id=group_id
+                stream_id, name, force=action == "addforce", user_id=user_id, group_id=group_id
             )
         elif action == "del":
-            await self._sing_delete(stream_id, songs, name)
+            await self._sing_delete(stream_id, name)
         elif action == "set":
-            await self._sing_set(stream_id, songs, name, field_name, extra)
+            await self._sing_set(stream_id, name, field_name, extra)
 
     async def _stash_latest_file_from_history(
         self, *, group_id: str, user_id: str, session_id: str
@@ -2299,13 +2483,13 @@ class MiMoVoicePlugin(MaiBotPlugin):
         if group_seconds and now - last_group < group_seconds:
             wait = int(group_seconds - (now - last_group)) + 1
             return f"这个会话刚点过，{wait} 秒后再来"
-        last_user = self._sing_user_last.get(user_id, 0.0) if user_id else 0.0
+        last_user = self._sing_user_last.get(f"{stream_id}|{user_id}", 0.0) if user_id else 0.0
         if user_seconds and user_id and now - last_user < user_seconds:
             wait = int(user_seconds - (now - last_user)) + 1
             return f"点得有点快，{wait} 秒后再试"
         self._sing_group_last[stream_id] = now
         if user_id:
-            self._sing_user_last[user_id] = now
+            self._sing_user_last[f"{stream_id}|{user_id}"] = now
         if len(self._sing_group_last) > _TTL_CACHE_MAX_ENTRIES:
             self._sing_group_last.clear()
         if len(self._sing_user_last) > _TTL_CACHE_MAX_ENTRIES:
@@ -2348,7 +2532,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         if not query:
             await self._command_reply(stream_id, "点歌要给歌名：/voice sing <歌名/别名/标签>")
             return
-        matches = _songs.match_songs(songs, query)
+        matches = _songs.best_matches(songs, query)
         if not matches:
             await self._command_reply(stream_id, f"没有找到「{query}」，/voice sing list 看看有哪些。")
             return
@@ -2365,7 +2549,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             "点歌已发送：%s → %s（%s，%.1f MB，命中 %d 条）",
             song.name,
             stream_id,
-            _song_media.duration_label(song.duration_s or size / 16000.0),
+            _song_media.duration_label(song.duration_s),
             size / 1048576.0,
             len(matches),
         )
@@ -2420,7 +2604,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             "随机点歌已发送：%s → %s（%s，%.1f MB，避开 %d 首%s）",
             song.name,
             dest,
-            _song_media.duration_label(song.duration_s or size / 16000.0),
+            _song_media.duration_label(song.duration_s),
             size / 1048576.0,
             len(recent),
             "，库太小已退化为全库" if degraded else "",
@@ -2435,7 +2619,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         if not songs:
             await self._command_reply(stream_id, "曲库是空的，先 /voice sing add <歌名> 入库。")
             return
-        matches = _songs.match_songs(songs, query)
+        matches = _songs.best_matches(songs, query)
         if not matches:
             await self._command_reply(stream_id, f"没有找到「{query}」，/voice sing list 看看有哪些。")
             return
@@ -2465,7 +2649,6 @@ class MiMoVoicePlugin(MaiBotPlugin):
     async def _sing_add(
         self,
         stream_id: str,
-        songs: List[Any],
         name: str,
         *,
         force: bool,
@@ -2527,7 +2710,8 @@ class MiMoVoicePlugin(MaiBotPlugin):
             await self._command_reply(stream_id, f"这个文件超过 {float(config.max_file_mb):.1f} MB 上限。")
             return
         ext = item.ext or ".wav"
-        file_name = f"{item.sha256[:16]}{ext}"
+        # 文件名带随机后缀：两首歌用同一段音频时不会共用一个文件，删/替换互不影响。
+        file_name = f"{item.sha256[:16]}-{uuid.uuid4().hex[:6]}{ext}"
         duration = item.duration_s or float(await asyncio.to_thread(_song_media.probe_duration, audio, ext))
         # 0 表示探测失败：允许入库，但回执里要明确告警（无法校验时长上限）
         duration_unknown = duration <= 0.0
@@ -2538,6 +2722,9 @@ class MiMoVoicePlugin(MaiBotPlugin):
             )
             return
         previous = _songs.find_conflict(songs, [clean])
+        # add_song(force=True) 会原地改写 existing.file，必须先保存旧文件名，
+        # 否则 previous.file 恒等于新文件名，旧音频永远不会被清理（已复现的磁盘泄漏）。
+        old_file = previous.file if previous is not None else ""
         if previous is None:
             # 容量上限只拦「新增」；同名替换是原地换文件，不再额外占空间
             used = await asyncio.to_thread(self._songs_total_bytes, root)
@@ -2572,10 +2759,17 @@ class MiMoVoicePlugin(MaiBotPlugin):
         try:
             self._save_songs(songs)
         except OSError as exc:
+            # 保存失败时新音频不能留在 songs/ 里，否则它会永久占容量且没有元数据引用。
+            await asyncio.to_thread(self._quiet_unlink, root / file_name)
             await self._command_reply(stream_id, f"保存曲库失败：{exc}")
             return
-        if previous is not None and previous.file and previous.file != file_name:
-            await asyncio.to_thread(self._quiet_unlink, root / previous.file)
+        if (
+            old_file
+            and old_file != file_name
+            and not any(other.file == old_file for other in songs)
+        ):
+            # 只有没有别的歌引用这个文件时才删（正常路径文件名已带随机后缀，这里再兜一层）。
+            await asyncio.to_thread(self._quiet_unlink, root / old_file)
         await asyncio.to_thread(pool.discard, item)
         self._remember_consumed(item)
         verb = "已替换" if previous is not None else "已入库"
@@ -2591,7 +2785,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         await self._command_reply(stream_id, reply)
         self.ctx.logger.info("曲库新增：%s（%s，%s）", song.name, file_name, _song_media.readable_size(len(audio)))
 
-    async def _sing_delete(self, stream_id: str, songs: List[Any], name: str) -> None:
+    async def _sing_delete(self, stream_id: str, name: str) -> None:
         async with self._songs_lock:
             songs = self._load_songs()
             await self._sing_delete_locked(stream_id, songs, name)
@@ -2608,16 +2802,24 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return
         root = self._songs_root()
         if root is not None and song.file:
+            # 旧版本的文件名是 sha 前缀，两首歌可能共用同一个文件；有引用就只删元数据。
+            if any(other.file == song.file for other in songs):
+                await self._command_reply(stream_id, f"已删除「{song.name}」（音频仍被其他歌引用，保留文件）。")
+                self.ctx.logger.info("曲库删除：%s（共享文件保留）", song.name)
+                return
             trash = root / ".trash"
             try:
                 await asyncio.to_thread(trash.mkdir, parents=True, exist_ok=True)
-                await asyncio.to_thread((root / song.file).replace, trash / song.file)
+                target = trash / song.file
+                await asyncio.to_thread((root / song.file).replace, target)
+                # replace 保留原 mtime；不改的话入库超过 7 天的歌刚删就会被回收站清理掉。
+                await asyncio.to_thread(os.utime, target, None)
             except OSError:
                 pass
         await self._command_reply(stream_id, f"已删除「{song.name}」（音频移到 .trash，可手工找回）。")
         self.ctx.logger.info("曲库删除：%s", song.name)
 
-    async def _sing_set(self, stream_id: str, songs: List[Any], name: str, field_name: str, value: str) -> None:
+    async def _sing_set(self, stream_id: str, name: str, field_name: str, value: str) -> None:
         async with self._songs_lock:
             songs = self._load_songs()
             await self._sing_set_locked(stream_id, songs, name, field_name, value)
@@ -2639,9 +2841,13 @@ class MiMoVoicePlugin(MaiBotPlugin):
     def _remember_consumed(self, item: PendingItem) -> None:
         """记下「这条消息的这份音频已经被入库」，挡掉钩子的重复投递。"""
         key = f"{item.message_id}|{item.sha256}" if item.message_id else item.sha256
-        self._consumed_media[key] = time.monotonic()
-        if len(self._consumed_media) > 200:
-            self._consumed_media.clear()
+        now = time.monotonic()
+        self._consumed_media[key] = now
+        if len(self._consumed_media) > _TTL_CACHE_MAX_ENTRIES:
+            # 与 _stash_song_media 的 10 分钟去重窗口对齐；只清过期项，不清空整表。
+            self._consumed_media = {k: v for k, v in self._consumed_media.items() if now - v < 600.0}
+            if len(self._consumed_media) > _TTL_CACHE_MAX_ENTRIES:
+                self._consumed_media.clear()
 
     @staticmethod
     def _quiet_unlink(path: Path) -> None:
@@ -2805,6 +3011,18 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return True, "emotion(" + "/".join(hits) + ")", probability
         return True, "random", probability
 
+    def _consume_voice_requests(self, stream_id: str) -> None:
+        """用掉一次性的语音许可：模型请求、文字覆盖、随机抽签、点名、触发词。
+
+        成功合成后要清，失败回退文字时也要清；否则窗口内的下一条无关回复
+        会继续按这次许可转语音（触发词窗口 = timeout + 10 秒）。
+        """
+        self._llm_voice_requests.pop(stream_id, None)
+        self._text_override_sessions.pop(stream_id, None)
+        self._random_decisions.pop(stream_id, None)
+        self._mention_priority.consume(stream_id)
+        self._trigger_requests.pop(stream_id, None)
+
     # --------------------------------------------------------------- 出站 Hook
 
     @HookHandler(
@@ -2855,17 +3073,14 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return None
 
         try:
-            audio = await self._synthesize_guarded(prepared)
+            audio = await self._synthesize_audio(prepared)
         except Exception as exc:
+            # 失败回退文字也要消费掉一次性许可，否则下一条消息会接着转语音。
+            self._consume_voice_requests(stream_id)
             self.ctx.logger.warning("语音合成失败（%s），%s", exc, "回退文字" if self.config.delivery.fallback_to_text else "拦截消息")
             return None if self.config.delivery.fallback_to_text else {"action": "abort"}
 
-        # 音色对齐、尾音裁剪、峰值归一合并成一次线程调用（见 _postprocess）。
-        # 后处理只是增强：任何异常都退回原始音频，不能把整条语音拖垮。
-        try:
-            audio = await asyncio.to_thread(self._postprocess, audio)
-        except Exception as exc:  # pragma: no cover - 兜底，正常不该触发
-            self._warn_once("post:failed", "语音后处理失败（%s），本条按原样发出", exc)
+        # 音色对齐、尾音裁剪、峰值归一已在 _synthesize_audio 内完成。
 
         # 语音单独成一条。文字另发：一条消息里混 [text, voice] 时，适配器可能只落地语音段
         # （2026-11-16 线上实测：同一条混合消息里文字被吞，拆成两条后稳定）。
@@ -2881,13 +3096,9 @@ class MiMoVoicePlugin(MaiBotPlugin):
         kwargs["message"] = outbound
         kwargs["set_reply"] = False
         kwargs["reply_message_id"] = ""
-        # 模型的一次性语音许可、文字许可，以及这次随机抽签都用掉即清：
+        # 模型的一次性语音许可、文字许可，以及这次随机抽签/触发词都用掉即清：
         # 不清的话 decision_ttl 内同一条聊天流的每条回复都会继续转语音（线上出现过 10 秒内连发两条）
-        self._llm_voice_requests.pop(stream_id, None)
-        self._text_override_sessions.pop(stream_id, None)
-        self._random_decisions.pop(stream_id, None)
-        self._mention_priority.consume(stream_id)
-        self._trigger_requests.pop(stream_id, None)
+        self._consume_voice_requests(stream_id)
         if had_reply:
             self.ctx.logger.info("QQ 语音不支持引用组合，已移除会话 %s 的引用段", stream_id)
         self.ctx.logger.info(
@@ -2956,9 +3167,10 @@ class MiMoVoicePlugin(MaiBotPlugin):
         # 播放工具只在「这一轮刚命中点歌意图」时暴露：曲库为空、或没命中时都给模型看见，
         # 它就会自己找机会放歌（线上确实发生过没点歌也播了一次）。
         session_id = str(kwargs.get("session_id") or "")
-        if not self._song_tool_ready() or not self._song_armed(session_id):
+        ready = self._song_tool_ready()
+        if not ready or not self._song_armed(session_id):
             hidden.add(self._TOOL_PLAY_SONG)
-        if not self._song_tool_ready() or not self._song_random_armed(session_id):
+        if not ready or not self._song_random_armed(session_id):
             hidden.add(self._TOOL_PLAY_RANDOM)
         if not hidden:
             return None
@@ -3036,7 +3248,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return {"success": False, "content": "曲库没开启，直接用文字回复。"}
         if not name:
             return {"success": False, "content": "缺少歌名。"}
-        matches = _songs.match_songs(self._load_songs(), name)
+        matches = _songs.best_matches(self._load_songs(), name)
         if not matches:
             return {
                 "success": False,
@@ -3047,19 +3259,10 @@ class MiMoVoicePlugin(MaiBotPlugin):
         blocked = self._sing_cooldown(stream_id, str(cached.get("user_id") or ""))
         if blocked:
             return {"success": False, "content": f"{blocked}，用文字说明即可。"}
-        root = self._songs_root()
-        path = root / song.file if root is not None else None
-        if path is None:
-            return {"success": False, "content": "找不到曲库目录，直接用文字回复。"}
-        try:
-            audio = await asyncio.to_thread(path.read_bytes)
-        except OSError as exc:
-            self.ctx.logger.warning("点歌读取音频失败（%s）：%s", song.file, exc)
-            return {"success": False, "content": "音频文件读不出来，改用文字告诉对方。"}
-        delivered = await self._send_voice(stream_id, audio)
+        error, _size = await self._deliver_song(stream_id, song)
         self._intent_armed.pop(stream_id, None)
-        if not delivered:
-            return {"success": False, "content": "语音发送失败了，用文字解释一下。"}
+        if error:
+            return {"success": False, "content": f"{error} 用文字解释一下。"}
         self.ctx.logger.info(
             "意图层点歌已发送（会话 %s，歌名=%s，来源=%s）",
             stream_id,
@@ -3128,7 +3331,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
         ``/voice`` 按普通消息处理，避免在群里刷屏；入库 / 删除 / 改名因此也只能私聊。
         """
         parsed = _commands.parse_command(str(kwargs.get("text") or ""))
-        if parsed is None or not self.config.commands.enabled:
+        if parsed is None or not self.config.commands.enabled or not self.config.plugin.enabled:
             return True, None, 0
 
         stream_id = str(kwargs.get("stream_id") or "").strip()
@@ -3229,7 +3432,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
     async def _command_synthesize(self, prepared: str) -> Tuple[bytes, str]:
         """合成并后处理；返回 ``(音频字节, 错误文案)``，两者必有其一为空。"""
         try:
-            audio = await self._synthesize_guarded(prepared)
+            audio = await self._synthesize_audio(prepared)
         except _SynthesisBusy:
             return b"", "正在合成上一条语音，请稍后再试。"
         except Exception as exc:
@@ -3237,10 +3440,6 @@ class MiMoVoicePlugin(MaiBotPlugin):
             if reason.startswith("语音合成失败: "):
                 reason = reason[len("语音合成失败: ") :]
             return b"", f"语音合成失败：{reason}。可发 /voice status 查看状态。"
-        try:
-            audio = await asyncio.to_thread(self._postprocess, audio)
-        except Exception as exc:  # pragma: no cover - 后处理失败不该阻断命令
-            self._warn_once("post:command", "语音后处理失败（%s），本条按原样发出", exc)
         return audio, ""
 
     async def _command_test(self, stream_id: str, raw: str) -> None:
@@ -3341,31 +3540,41 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return ""
         return _stream_session_id(result)
 
+    @staticmethod
+    def _send_ok(result: Any) -> bool:
+        """宿主 send.hybrid 可能返回 bool，也可能返回 ``{"sent": bool, ...}``；统一归一。"""
+        if isinstance(result, bool):
+            return result
+        if isinstance(result, dict):
+            sent = result.get("sent")
+            if isinstance(sent, bool):
+                return sent
+            return bool(result.get("success", True))
+        return True
+
     async def _send_voice(self, stream_id: str, audio: bytes) -> bool:
-        segment = {
-            "type": VOICE_SEGMENT_TYPE,
-            "data": "",
-            "hash": hashlib.sha256(audio).hexdigest(),
-            "binary_data_base64": base64.b64encode(audio).decode("ascii"),
-        }
         try:
-            await self.ctx.send.hybrid(segments=[segment], stream_id=stream_id)
+            # 点歌可能是几十 MB：hash + base64 放到线程里，别卡住事件循环。
+            segment = await asyncio.to_thread(self._voice_segment, audio)
+            result = await self.ctx.send.hybrid(segments=[segment], stream_id=stream_id)
         except Exception as exc:
             self.ctx.logger.warning("命令语音发送失败（%s）", exc)
             return False
-        return True
+        return self._send_ok(result)
 
     # ------------------------------------------------------------ 定时语音
 
     def _scheduled_entries(self) -> List[Any]:
         return [entry for entry in self.config.scheduled.entries if entry.enabled]
 
-    def _start_scheduler(self) -> None:
+    def _start_scheduler(self, *, catch_up: bool = True) -> None:
+        if not self.config.plugin.enabled:
+            return
         if not self.config.scheduled.enabled or not self._scheduled_entries():
             return
         if self._schedule_task is not None and not self._schedule_task.done():
             return
-        self._schedule_task = asyncio.create_task(self._scheduler_loop())
+        self._schedule_task = asyncio.create_task(self._scheduler_loop(catch_up))
 
     async def _stop_scheduler(self) -> None:
         task = self._schedule_task
@@ -3376,8 +3585,17 @@ class MiMoVoicePlugin(MaiBotPlugin):
         with contextlib.suppress(asyncio.CancelledError):
             await task
 
-    async def _scheduler_loop(self) -> None:
+    async def _scheduler_loop(self, catch_up: bool = True) -> None:
         """每分钟整点检查一次；条目本身可能耗几十秒，交给独立任务跑。"""
+        # 启动时先补一次当前分钟：若恰好在本该发送的那一分钟启动，不能等到下一分钟。
+        # 配置热更新会重建循环且清空 _schedule_done，此时不再补跑，避免同一分钟重复发。
+        if catch_up:
+            try:
+                await self._scheduler_tick(datetime.now())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.ctx.logger.warning("定时语音检查失败（%s）", exc)
         while True:
             now = time.time()
             await asyncio.sleep(max(1.0, 60.0 - now % 60.0))
@@ -3452,8 +3670,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
             return
         started = time.monotonic()
         try:
-            audio = await self._synthesize_guarded(prepared)
-            audio = await asyncio.to_thread(self._postprocess, audio)
+            audio = await self._synthesize_audio(prepared)
         except _SynthesisBusy:
             self.ctx.logger.info("定时语音跳过：正在合成上一条语音")
             return
@@ -3515,7 +3732,7 @@ class MiMoVoicePlugin(MaiBotPlugin):
 
     @API(
         "voice_say",
-        description="合成语音：给 stream_id 就发送到该会话，不给只返回音频",
+        description="合成语音：给 stream_id 就发送到该会话，不给只返回音频；可传 timeout_ms",
         version="1",
         public=True,
     )
@@ -3525,54 +3742,89 @@ class MiMoVoicePlugin(MaiBotPlugin):
         stream_id: str = "",
         return_audio: bool = False,
         token: str = "",
+        timeout_ms: int = 0,
     ) -> Dict[str, Any]:
         """0.6.0 对外 API：其他插件或脚本可以直接要一段语音。
 
         宿主不会把调用方身份传给 handler（``_cap_api_call`` 只透传 ``args``），
         所以这里用 ``api.token`` 做可选的共享口令，而不是按插件 id 白名单。
         不给 ``stream_id`` 时只合成并返回 base64；给了就发送到该会话。
+
+        ``timeout_ms``（本轮审查新增）：0 = 沿用 ``general.timeout``；否则 1000–130000，
+        包含排队、合成与后处理的总预算，超时返回 ``code=timeout``。
+        失败统一带 ``code``（见 README「对外 API」），``error`` 文案保持兼容。
         """
         api = self.config.api
-        if not api.enabled:
-            return {"success": False, "error": "语音 API 已关闭"}
+        if not api.enabled or not self.config.plugin.enabled:
+            return self._api_error("api_disabled", "语音 API 已关闭")
         if api.auth_enabled:
             expected = self.api_token()
-            if expected and str(token or "") != expected:
-                return {"success": False, "error": "token 不正确"}
+            # compare_digest 的 str 版本只支持 ASCII；口令允许用户自定义，统一按 UTF-8 bytes 比。
+            if expected and not hmac.compare_digest(
+                str(token or "").encode("utf-8"), expected.encode("utf-8")
+            ):
+                return self._api_error("auth_failed", "token 不正确")
         raw = str(text or "").strip()
         if not raw:
-            return {"success": False, "error": "text 不能为空"}
+            return self._api_error("empty_text", "text 不能为空")
         limit = int(self.config.general.max_text_length)
         if len(raw) > limit:
-            return {"success": False, "error": f"text 太长（{len(raw)} 字，上限 {limit} 字）"}
+            return self._api_error("text_too_long", f"text 太长（{len(raw)} 字，上限 {limit} 字）")
+        timeout_seconds, timeout_problem = self._api_timeout_seconds(timeout_ms)
+        if timeout_problem:
+            return self._api_error("invalid_timeout", timeout_problem)
         interval = float(api.rate_limit_seconds)
         now = time.monotonic()
         if interval > 0 and now - self._api_last_call < interval:
-            return {"success": False, "error": f"调用太频繁，请 {interval:g} 秒后再试"}
+            return self._api_error("rate_limited", f"调用太频繁，请 {interval:g} 秒后再试")
         self._api_last_call = now
         prepared = self._prepare_text(raw)
         if prepared is None:
-            return {"success": False, "error": "没有可朗读的内容"}
+            return self._api_error("empty_after_clean", "没有可朗读的内容")
         try:
-            audio = await self._synthesize_guarded(prepared)
+            if timeout_seconds is None:
+                audio = await self._synthesize_audio(prepared)
+            else:
+                async with asyncio.timeout(timeout_seconds):
+                    audio = await self._synthesize_audio(prepared)
+        except TimeoutError:
+            budget = f"{int((timeout_seconds or 0) * 1000)} ms" if timeout_seconds else "上游/默认超时"
+            return self._api_error("timeout", f"合成超时（{budget}）")
         except _SynthesisBusy:
-            return {"success": False, "error": "正在合成上一条语音，请稍后再试"}
+            return self._api_error("busy", "正在合成上一条语音，请稍后再试")
         except Exception as exc:
-            return {"success": False, "error": str(exc)}
-        try:
-            audio = await asyncio.to_thread(self._postprocess, audio)
-        except Exception as exc:
-            self._warn_once("api:post", "语音后处理失败（%s），本条按原样返回", exc)
+            return self._api_error("synthesis_failed", str(exc))
         result: Dict[str, Any] = {"success": True, "seconds": _payload_seconds(audio) or 0.0}
         target = str(stream_id or "").strip()
         if target:
             if not await self._send_voice(target, audio):
-                return {"success": False, "error": "语音发送失败"}
+                return self._api_error("send_failed", "语音发送失败")
             if return_audio:
                 result["audio_base64"] = base64.b64encode(audio).decode("ascii")
             return result
         result["audio_base64"] = base64.b64encode(audio).decode("ascii")
         return result
+
+    @staticmethod
+    def _api_error(code: str, message: str) -> Dict[str, Any]:
+        """对外 API 的错误结果：新增稳定 code，保留 error 文案兼容旧调用方。"""
+        return {"success": False, "code": code, "error": message}
+
+    @staticmethod
+    def _api_timeout_seconds(timeout_ms: Any) -> Tuple[Optional[float], str]:
+        """校验 voice_say 的 timeout_ms；0 表示沿用配置，返回 (秒, 错误文案)。"""
+        if timeout_ms in (None, "", 0, "0"):
+            return None, ""
+        try:
+            value = int(timeout_ms)
+        except (TypeError, ValueError):
+            return None, "timeout_ms 必须是整数（毫秒），0 表示沿用 general.timeout"
+        if value < _API_MIN_TIMEOUT_MS or value > _API_MAX_TIMEOUT_MS:
+            return None, (
+                f"timeout_ms 需在 {_API_MIN_TIMEOUT_MS}–{_API_MAX_TIMEOUT_MS} 之间"
+                "（0 表示沿用 general.timeout）"
+            )
+        return value / 1000.0, ""
 
     def _check_admin_entries(self) -> None:
         """启动时提醒 ``commands.admins`` 里写错、永远匹配不到的条目。"""
@@ -3635,7 +3887,11 @@ class MiMoVoicePlugin(MaiBotPlugin):
             durations=tuple(self._recent_durations),
             api_enabled=bool(self.config.api.enabled),
             api_auth_enabled=bool(self.config.api.auth_enabled),
-            api_token=self.api_token(),
+            api_token=(
+                self.api_token()
+                if self.config.api.enabled and self.config.api.auth_enabled
+                else ""
+            ),
         )
 
 

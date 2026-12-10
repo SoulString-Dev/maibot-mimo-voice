@@ -14,6 +14,10 @@ _RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
 # 小于这个字节数的 mp3 基本是空音频（约 0.15 秒），按失败处理。
 _MIN_AUDIO_BYTES = 600
 _DEFAULT_API_BASE = "https://api.xiaomimimo.com/v1"
+# 对外 API voice_say 的单次超时上下限：低于 1s 基本不可能合成完；高于宿主 hook 预算
+# （send_service.before_send 的 130s）只会让调用方等到宿主先超时。
+_API_MIN_TIMEOUT_MS = 1000
+_API_MAX_TIMEOUT_MS = 130000
 _MIN_AUDIO_SECONDS = 0.3
 # 音频时长上限不是一个固定值：长文本（llm_trigger / voice_only / 模型点名）本来就该更长。
 # 这里按“中文字符数 × 0.7 秒”估算，下限 _MAX_AUDIO_SECONDS，上限 _AUDIO_SECONDS_CAP。

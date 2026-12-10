@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from .atomic import atomic_write_text
 
 INDEX_NAME = "index.json"
 
@@ -27,6 +30,19 @@ def digest(data: bytes) -> str:
 def _safe_name(value: Any) -> str:
     text = str(value or "").strip()
     return text.replace("/", "_").replace("\\", "_")[:64]
+
+
+def _flat_name(name: str) -> bool:
+    """索引里的文件名必须是 pending/ 下的平铺文件名。
+
+    只拒 ``..`` 和 ``/`` 不够：Windows 的 ``C:\\Windows\\win.ini`` 能通过旧检查，
+    随后 ``path_in`` 会读到曲库外、``discard``/``prune`` 还能删掉它。
+    """
+    if not name or name in (".", "..") or name == INDEX_NAME:
+        return False
+    if ":" in name or "/" in name or "\\" in name:
+        return False
+    return Path(name).name == name
 
 
 @dataclass
@@ -69,7 +85,7 @@ class PendingItem:
             return None
         name = str(raw.get("file") or "").strip()
         sha = str(raw.get("sha256") or "").strip()
-        if not name or not sha or name.startswith(("/", "\\")) or ".." in Path(name).parts:
+        if not name or not sha or not _flat_name(name):
             return None
         try:
             duration = float(raw.get("duration_s") or 0.0)
@@ -98,9 +114,13 @@ class PendingPool:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self.index_path = self.root / INDEX_NAME
+        # 所有读写都经 asyncio.to_thread 落到不同线程：索引的"读-改-写"必须串行，
+        # 否则两个音频同时到达时会互相覆盖 index.json。
+        self._lock = threading.RLock()
 
     def items(self) -> List[PendingItem]:
-        return self._load()
+        with self._lock:
+            return self._load()
 
     def _load(self) -> List[PendingItem]:
         if not self.index_path.exists():
@@ -126,9 +146,7 @@ class PendingPool:
             ensure_ascii=False,
             indent=2,
         )
-        temp = self.index_path.with_suffix(".tmp")
-        temp.write_text(payload + "\n", encoding="utf-8")
-        temp.replace(self.index_path)
+        atomic_write_text(self.index_path, payload + "\n")
 
     def put(
         self,
@@ -142,36 +160,42 @@ class PendingPool:
         message_id: str = "",
         source: str = "voice",
         now: Optional[float] = None,
+        digest_value: str = "",
     ) -> PendingItem:
-        """写入一份音频；同 sha256 已存在时只刷新元数据，不重复占盘。"""
-        stamp = time.time() if now is None else float(now)
-        sha = digest(data)
-        ext = suffix.lower() if suffix else ""
-        if ext and not ext.startswith("."):
-            ext = "." + ext
-        file_name = f"{sha}{ext}"
-        self.root.mkdir(parents=True, exist_ok=True)
-        target = self.root / file_name
-        if not target.exists() or target.stat().st_size != len(data):
-            target.write_bytes(data)
+        """写入一份音频；同 sha256 已存在时只刷新元数据，不重复占盘。
 
-        items = [item for item in self._load() if item.sha256 != sha]
-        item = PendingItem(
-            sha256=sha,
-            file=file_name,
-            ext=ext,
-            duration_s=max(0.0, float(duration_s)),
-            size=len(data),
-            session_id=str(session_id or ""),
-            user_id=str(user_id or ""),
-            sender=_safe_name(sender),
-            message_id=str(message_id or ""),
-            source=str(source or "voice"),
-            created_at=stamp,
-        )
-        items.append(item)
-        self._save(items)
-        return item
+        ``digest_value`` 允许调用方复用已经算过的 sha256（入站去重键要用同一份），
+        避免对同一段几十 MB 的音频重复哈希。
+        """
+        with self._lock:
+            stamp = time.time() if now is None else float(now)
+            sha = str(digest_value or "").strip().lower() or digest(data)
+            ext = suffix.lower() if suffix else ""
+            if ext and not ext.startswith("."):
+                ext = "." + ext
+            file_name = f"{sha}{ext}"
+            self.root.mkdir(parents=True, exist_ok=True)
+            target = self.root / file_name
+            if not target.exists() or target.stat().st_size != len(data):
+                target.write_bytes(data)
+
+            items = [item for item in self._load() if item.sha256 != sha]
+            item = PendingItem(
+                sha256=sha,
+                file=file_name,
+                ext=ext,
+                duration_s=max(0.0, float(duration_s)),
+                size=len(data),
+                session_id=str(session_id or ""),
+                user_id=str(user_id or ""),
+                sender=_safe_name(sender),
+                message_id=str(message_id or ""),
+                source=str(source or "voice"),
+                created_at=stamp,
+            )
+            items.append(item)
+            self._save(items)
+            return item
 
     def claim(
         self,
@@ -210,14 +234,15 @@ class PendingPool:
 
     def discard(self, item: PendingItem) -> None:
         """认领完成或删除后把记录与文件一起清掉。"""
-        items = [row for row in self._load() if row.sha256 != item.sha256]
-        self._save(items)
-        path = item.path_in(self.root)
-        try:
-            if path.exists():
-                path.unlink()
-        except OSError:
-            pass
+        with self._lock:
+            items = [row for row in self._load() if row.sha256 != item.sha256]
+            self._save(items)
+            path = item.path_in(self.root)
+            try:
+                if path.exists():
+                    path.unlink()
+            except OSError:
+                pass
 
     def prune(
         self,
@@ -227,7 +252,24 @@ class PendingPool:
         max_entries: int,
         now: Optional[float] = None,
     ) -> int:
-        """按 TTL / 总量 / 条数清理，返回删除条数（先删最旧）。"""
+        """按 TTL / 总量 / 条数清理，返回删除条数（先删最旧）；索引读写全程串行。"""
+        with self._lock:
+            return self._prune_locked(
+                ttl_seconds=ttl_seconds,
+                max_bytes=max_bytes,
+                max_entries=max_entries,
+                now=now,
+            )
+
+    def _prune_locked(
+        self,
+        *,
+        ttl_seconds: float,
+        max_bytes: int,
+        max_entries: int,
+        now: Optional[float] = None,
+    ) -> int:
+        """``prune`` 的实现；调用方必须已经持有 ``self._lock``。"""
         stamp = time.time() if now is None else float(now)
         items = self._load()
         ttl = max(0.0, float(ttl_seconds))

@@ -1,6 +1,6 @@
 # 维护手记
 
-> 写给以后还想继续把它做得更好的自己。商店最新可装 **0.6.0**（11-18 13:16 发版，tag/Release `6606dce`，Release id `449554364`；11-19 00:39 自动收录，审核单 [#1724](https://github.com/Mai-with-u/plugin-repo/issues/1724)，`decision=pass`、`risks=[]`）；上一版 0.5.6 = `accced2`（11-11 07:13 收录 [#1584](https://github.com/Mai-with-u/plugin-repo/issues/1584)）、0.5.5 = `f519fa0`（11-10 01:33 收录 #1544）、0.5.4 = `0ab88e2`（11-08 05:46 收录 #1496）。
+> 写给以后还想继续把它做得更好的自己。商店最新可装版本以 `plugin_versions.json` 为准（收录有 cron 延迟），本文件按版本从新到旧记录发版与收录情况；0.6.0 及更早的历史见下方各版本条目。
 >
 > **0.8.1 状态（2026-12-08 已发版，收回重打）**：tag `v0.8.1`（新 tag，含重录样音；首版 0.8.1 与只改样音的 0.8.2 都没进商店索引，已删除重打）；内容：入库时长探测失败告警 + 商店页试听样音（`samples/sample-litang.mp3` 约 6.0 s、`sample-keai.mp3` 约 3.7 s，README 内嵌 `<audio>`）；15 文件 670 断言全绿。
 > **0.8.0 状态（2026-12-08 00:14 已发版）**：tag `v0.8.0` → `e42efd4`、Release id `472563171`（非草稿非预发布，body 取 CHANGELOG 段 + 安装/不兼容提示）；NAS 与 tag 一致（`plugin.py` sha256 `e5d4f5c4…`）；商店收录等 plugin-repo cron（北京 15:00 / 02:00）。`api.token` 留空改为自动生成 32 字符随机口令并写入插件数据目录 `api-token.txt`（重启沿用、不轮换；换口令 = 删文件后重启），新增 `api.auth_enabled` 口令校验开关（默认开；关掉时完全不校验、启动告警一次；开发期的 `auth_mode` 写法仍兼容），`/voice status` 仅管理员私聊明文显示口令；配置页 12 段 77 字段与 `[[scheduled.entries]]` / `[[triggers.rules]]` 子字段全部中文 label，**所有下拉选项值也全中文**（触发模式 / 超长处理 / 英文策略 / 放行方式 / 内容类型；旧英文值由 `field_validator(mode="before")` 换算）；关键字段说明重写；随机点歌默认正则补「唱」；15 文件 664 断言全绿。
@@ -61,7 +61,7 @@ git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z   # 版本号必须与 _
 
 - `api.auth_enabled = false`（旧写法 `auth_mode = "off"` / 「关闭」）是显式降低安全性：默认开，只有用户主动关掉才完全不校验，启动时告警一次；README 「对外 API」一节写明宿主调用不传调用方身份、关掉后无法区分调用方。
 - 自动口令不写回 `config.toml`（避免配置热更新循环），存在插件数据目录 `api-token.txt`，只在 `/voice status`（管理员私聊）显示、日志不打印。
-- 配置页 label 只是展示文案，不改变字段名与 TOML 键；新增单测覆盖全部 77 个字段，审核时可直接看测试断言。
+- 配置页 label 只是展示文案，不改变字段名与 TOML 键；新增单测覆盖全部 77 个字段（另含 8 个列表项子字段，共 85 个可填项），审核时可直接看测试断言。
 - 字段说明（`description`）保持中文长句；`label` 是短名，两处都改会不一致，改动时以 `label` 为准。
 
 ### 0.7.0 新增能力的审核口径（审查前对照）

@@ -45,14 +45,16 @@ class IntentHit:
     after: bool = True
 
 
-def compile_patterns(raw: Any) -> Tuple[List[re.Pattern[str]], List[str]]:
+def compile_patterns(raw: Any, *, label: str = "intent_patterns") -> Tuple[List[re.Pattern[str]], List[str]]:
     """编译配置里的正则行。
 
     Args:
         raw: 配置值，通常是 ``list[str]``；也容忍单个字符串（按行拆）。
+        label: 告警里显示的配置键名。
 
     Returns:
-        ``(patterns, warnings)``：可用的编译结果与给人看的告警。全写错时退回默认正则。
+        ``(patterns, warnings)``：可用的编译结果与给人看的告警。**空列表表示显式关闭**
+        意图层，不再退回默认正则；只有"写了但全写错"时才退回默认。
     """
     if isinstance(raw, str):
         lines: Sequence[Any] = raw.splitlines()
@@ -63,25 +65,28 @@ def compile_patterns(raw: Any) -> Tuple[List[re.Pattern[str]], List[str]]:
 
     patterns: List[re.Pattern[str]] = []
     warnings: List[str] = []
+    # 空列表与「全是空行」（配置页删空后残留的 [""] / ["  "]）都算显式关闭：
+    # 否则用户以为关掉了，插件却退回默认正则继续匹配。
+    if not lines or all(not str(line or "").strip() for line in lines):
+        return patterns, warnings
     if len(lines) > MAX_PATTERNS:
-        warnings.append(f"intent_patterns 只取前 {MAX_PATTERNS} 条，其余已忽略")
+        warnings.append(f"{label} 只取前 {MAX_PATTERNS} 条，其余已忽略")
     for line in lines[:MAX_PATTERNS]:
         text = str(line or "").strip()
         if not text:
             continue
         if len(text) > MAX_PATTERN_LENGTH:
             warnings.append(
-                f"intent_patterns 里的正则太长（{len(text)} 字符，上限 {MAX_PATTERN_LENGTH}），已跳过"
+                f"{label} 里的正则太长（{len(text)} 字符，上限 {MAX_PATTERN_LENGTH}），已跳过"
             )
             continue
         try:
             patterns.append(re.compile(text, re.IGNORECASE))
         except re.error as exc:
-            warnings.append(f"intent_patterns 里的正则 {text!r} 编译失败（{exc}），已跳过")
-    if not patterns:
+            warnings.append(f"{label} 里的正则 {text!r} 编译失败（{exc}），已跳过")
+    if not patterns and lines:
         patterns = [re.compile(item, re.IGNORECASE) for item in DEFAULT_PATTERNS]
-        if lines:
-            warnings.append("intent_patterns 没有一条能用，已退回默认正则")
+        warnings.append(f"{label} 没有一条能用，已退回默认正则")
     return patterns, warnings
 
 

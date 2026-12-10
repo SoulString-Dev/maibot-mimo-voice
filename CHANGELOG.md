@@ -3,6 +3,45 @@
 本文件是版本变更的**唯一事实源**：发版时先改这里，再把对应段落拷进 GitHub Release 说明。
 README 只保留最新一版的要点。
 
+## [未发布] - 代码审查重构
+
+> 不新增配置项、不改 `plugin.config_version`（仍为 `0.8.1`）；`voice_say` 新增可选 `timeout_ms` 与失败 `code` 均为向后兼容。**有少量用户可见行为变化**（点歌精确匹配、歌名/别名长度上限、意图正则空行=关闭、下载超时上限收到 25 秒），见下方「修复」与「性能」。
+
+### 对外 API
+
+- `voice_say` 新增可选 `timeout_ms`：0 = 沿用 `general.timeout`，否则 1000–130000，作为「排队 + 合成 + 后处理」的总预算；超时返回 `code=timeout`。
+- 所有失败结果新增稳定 `code`（`api_disabled` / `auth_failed` / `empty_text` / `text_too_long` / `invalid_timeout` / `rate_limited` / `empty_after_clean` / `busy` / `timeout` / `synthesis_failed` / `send_failed`），原 `error` 文案保留，旧调用方不受影响。
+
+### 修复
+
+- **点歌精确匹配**：`/voice sing 晴天` 不再随机命中「晴天娃娃」；`play_song` 与 `/voice sing` 统一走 `best_matches`（精确名 → 别名 → 标签 → 包含，只取最高层）；`play_random` 仍从全库随机（避开最近 3 首）。
+- **共享音频文件**：入库文件名改为 `sha 前缀 + 随机后缀`；addforce / delete 只删除不再被其他歌曲引用的文件，入库失败清理新文件，不再误删或留孤儿。
+- **`/voice off` 一致性**：`play_song` 改走统一投递 `_deliver_song`，遵守会话开关、单文件大小上限，并记录最近播放。
+- **临时池路径逃逸**：`PendingItem.from_dict` 拒绝 `C:\...`、`../` 等非平铺文件名；索引读改写加锁，并改为唯一临时名 + `os.replace` 原子写。
+- **链接/中文**：`https://a.com很棒` 不再把「很棒」一起当链接删掉；坏 URL 不再中断整条消息的媒体收集。
+- **时长显示**：59.6s / 3599.5s 不再显示成 `0:60` / `59:60`。
+- **歌名与别名**：新增长度上限（歌名 40、别名/标签 24），改名不能撞自己的别名；按标签删除时提示用词正确。
+- **热更新**：重建合成 Semaphore 不再导致在途任务释放到新对象（并发翻倍）；卸载时取消定时任务；`/voice status` 在 API 关闭时不再生成/落盘口令。
+- **安全**：`xiaomimimo.com.evil.com` 不再被当作官方地址；`127.1` / `10.1` 这类旧式 IPv4 写法按内网处理；文件消息回查按发送者过滤（缺发送者信息时不再放行）；API 口令比较改用 `hmac.compare_digest`（按 UTF-8 bytes 比较，非 ASCII 口令不再抛异常）。
+- **合成失败回退**：回退文字时同时消费一次性语音许可与触发词窗口，下一条无关消息不会被接着转语音。
+
+### 性能
+
+- 曲库按 `mtime + size` 缓存，planner 的 `_song_tool_ready` 不再每条消息重复解析 `songs.json`；放行名单、@ 称呼只计算一次。
+- 入站音频下载加 2 路并发闸门；`download_timeout_seconds` 上限从 120 收到 **25**（默认 20），且总超时现在包住信号量排队（不再 4 跳 × 20s 最坏 80s，也不会在 Hook 预算里无限等槽位）；语音下行的 hash + base64 移到线程，点歌大文件不卡事件循环。
+- 合成 + 后处理合并为 `_synthesize_audio`，四处重复逻辑归一；参考音频构建加锁并按实际素材文件做失效指纹。
+
+### 可维护性
+
+- 新增 `core/atomic.py`（原子写 + 重试），临时池、曲库、API 口令、参考缓存统一使用。
+- 意图正则 `compile_patterns([])` 与「全是空行」（如配置页删空后的 `[""]`）都表示「显式关闭」，不再静默回退默认；告警带配置键名。
+- `_is_private_host`、`_pick_file_id`、`_send_voice` 等边界行为补注释与单元测试。
+
+### 测试
+
+- 新增 `tests/test_regressions.py`（46 条），覆盖上述修复；测试总数 670 → 729，`run_all.py` 16 个文件。
+- `mypy tests tools` 清零（36 个文件 0 错），`ruff check .` 保持干净。
+
 ## [0.8.1] - 2026-12-08
 
 > 说明：本版本合并了原先拆开的 0.8.1（时长告警 + 首版样音）与 0.8.2（只改样音的补丁）。两者都还没进商店索引，已收回重打，对外只保留 0.8.1。

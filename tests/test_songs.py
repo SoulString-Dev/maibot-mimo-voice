@@ -256,6 +256,7 @@ with temp_dir() as root:
         "messages": [
             {"message": [{"type": "text", "data": "随便聊聊"}]},
             {
+                "user_id": "456",
                 "message": [
                     {
                         "type": "file",
@@ -265,7 +266,7 @@ with temp_dir() as root:
             },
         ]
     }
-    calls = []
+    calls: list[tuple[str, dict[str, object]]] = []
 
     async def fake_call(api_name: str, params):
         calls.append((api_name, params))
@@ -285,7 +286,7 @@ with temp_dir() as root:
 
     # 群聊走群历史 + 群文件链接
     calls.clear()
-    group_history = {"messages": [{"message": [{"type": "file", "data": {"file": "雨爱.mp3", "file_size": "5594426", "file_id": "FID-2"}}]}]}
+    group_history = {"messages": [{"user_id": "456", "message": [{"type": "file", "data": {"file": "雨爱.mp3", "file_size": "5594426", "file_id": "FID-2"}}]}]}
 
     async def fake_group_call(api_name: str, params):
         calls.append((api_name, params))

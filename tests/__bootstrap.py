@@ -178,7 +178,7 @@ class Checker:
         self.failures: List[str] = []
         print(f"\n[{title}]")
 
-    def check(self, name: str, condition: bool, detail: str = "") -> None:
+    def check(self, name: str, condition: bool, detail: object = "") -> None:
         if condition:
             self.passed += 1
             print(f"  ok   {name}" + (f"  ({detail})" if detail else ""))

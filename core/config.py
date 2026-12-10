@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import socket
 from typing import Dict, List, Literal, Tuple
 from urllib.parse import urlsplit
 
@@ -667,8 +668,8 @@ class SongsConfig(PluginConfigBase):
         json_schema_extra={"label": "下载超时（秒）"},
         default=20.0,
         ge=3.0,
-        le=120.0,
-        description="下载 QQ 文件链接的超时（秒）",
+        le=25.0,
+        description="下载 QQ 文件链接的超时（秒，3–25）；排队与下载共用这一个预算，上限需低于宿主 30 秒的 Hook 预算",
     )
     lookup_file_url: bool = Field(
         json_schema_extra={"label": "自动补文件链接"},
@@ -734,8 +735,13 @@ def _is_private_host(host: str) -> bool:
     try:
         address = ipaddress.ip_address(lowered)
     except ValueError:
-        # 不含点的裸主机名（例如 docker 服务名）一律按内网处理
-        return "." not in lowered
+        # 兼容 127.1 / 10.1 / 0x7f.1 这类 inet_aton 能解析、ip_address 不认的旧式 IPv4 写法；
+        # 否则带点的缩写会被当成公网主机放行（https://127.1/v1 实测能绕过）。
+        try:
+            address = ipaddress.ip_address(socket.inet_aton(lowered))
+        except OSError:
+            # 不含点的裸主机名（例如 docker 服务名）一律按内网处理
+            return "." not in lowered
     return bool(
         address.is_private
         or address.is_loopback

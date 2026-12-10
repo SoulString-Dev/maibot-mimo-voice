@@ -129,19 +129,19 @@ inst4.config.delivery.timbre_match = True
 inst4.config.delivery.trim_tail_silence_ms = 0
 inst4.config.delivery.tail_pad_ms = 0
 inst4.config.delivery.peak_normalize = False
-inst4._timbre_target = lambda: [0.0] * 30  # type: ignore[method-assign]
-_original_gain = module._apply_gain_curve
+inst4._timbre_target = lambda: [0.0] * 30
+_original_gain = module.__dict__["_apply_gain_curve"]
 
 
 def _boom(*_args, **_kwargs):
     raise RuntimeError("模拟频谱处理失败")
 
 
-module._apply_gain_curve = _boom
+module.__dict__["_apply_gain_curve"] = _boom
 try:
     survived = inst4._postprocess(make_wav(1.0))
 finally:
-    module._apply_gain_curve = _original_gain
+    module.__dict__["_apply_gain_curve"] = _original_gain
 checker.check("对齐失败时不抛异常", isinstance(survived, bytes) and len(survived) > 0)
 warnings4 = [text for text in logger4.messages("warning") if "音色对齐失败" in text]
 checker.equal("对齐失败留一条告警", len(warnings4), 1)

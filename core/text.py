@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Optional
 
-_URL_PATTERN = re.compile(r"https?://\S+")
+# URL 只吃到空白或中文标点为止：`\S+` 会把紧跟链接的中文一起吞掉
+# （"看这个https://a.com很棒" 曾把"很棒"整段删掉）。
+_URL_PATTERN = re.compile(r"https?://[^\s\u4e00-\u9fff，。！？、；：）】」』]+")
 _CQ_PATTERN = re.compile(r"\[CQ:[^\]]+\]")
 # 表情符号与零宽字符：朗读前必须清掉，否则会被念出来或者把音高带跑。
 _EMOJI_PATTERN = re.compile(
