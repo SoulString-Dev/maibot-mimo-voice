@@ -260,7 +260,7 @@ def test_config_update_resets_derived_state() -> None:
     plugin._mention_names = ["旧称呼"]
     plugin._mention_names_loaded = True
     plugin._filter_ids = (frozenset({"1"}), frozenset({"2"}))
-    asyncio.run(plugin.on_config_update(module.CONFIG_RELOAD_SCOPE_SELF, {}, "0.8.1"))
+    asyncio.run(plugin.on_config_update(module.CONFIG_RELOAD_SCOPE_SELF, {}, "1.0.0"))
     checker.check("热更新后重读称呼", plugin._mention_names_loaded is False)
     checker.check("热更新后重算放行名单", plugin._filter_ids is None)
 
@@ -281,7 +281,7 @@ def test_semaphore_rebind_no_over_release() -> None:
         task = asyncio.create_task(plugin._synthesize_guarded("你好"))
         await asyncio.sleep(0)
         checker.check("旧信号量已被占用", old.locked())
-        await plugin.on_config_update(module.CONFIG_RELOAD_SCOPE_SELF, {}, "0.8.1")
+        await plugin.on_config_update(module.CONFIG_RELOAD_SCOPE_SELF, {}, "1.0.0")
         gate.set()
         await task
         checker.check("旧信号量释放回自己", not old.locked())
